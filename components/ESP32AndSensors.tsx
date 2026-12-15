@@ -104,10 +104,10 @@ export const ESP32AndSensors = () => (
       pcbX={18.5} pcbY={-14} pcbRotation={270}
       connections={{ pin1: "net.VCC_3V3", pin2: "net.I2C_SCL" }} />
 
-    {/* 3V3 feed to the pull-ups, hand-routed 0.5mm along y=0 then down x=17.5 (keeps the
-        area above the XIAO free for the solar divider + ADC jumper). Pull-up pin1 = 3V3 faces up. */}
-    <PowerTrace from=".C_LDO_OUT > .pin1" fromFrame={[4.7, -1, 90]} to=".R_SDA > .pin1"
-      via={[[6.2, -2.5], [17.5, -2.5], [17.5, -11.8], [16.5, -11.8]]} width="0.5mm" />
+    {/* 3V3 feed to the pull-ups, hand-routed 0.5mm from C_LDO_OUT right to x=17.5, then down
+        past the right of J_ADC_SEL. Pull-up pin1 = 3V3 faces up. */}
+    <PowerTrace from=".C_LDO_OUT > .pin1" fromFrame={[16.2, -1, 90]} to=".R_SDA > .pin1"
+      via={[[17.5, -1.91], [17.5, -11.8], [16.5, -11.8]]} width="0.5mm" />
     <PowerTrace from=".R_SCL > .pin1" fromFrame={[18.5, -14, 270]} to=".R_SDA > .pin1"
       via={[[18.5, -11.8], [16.5, -11.8]]} width="0.5mm" />
 
@@ -122,7 +122,7 @@ export const ESP32AndSensors = () => (
     <resistor name="R_PULSE" resistance="1M" footprint="0603"
       pcbX={16.5} pcbY={-25} pcbRotation={90}
       connections={{ pin1: "net.VCC_3V3", pin2: "net.PULSE_SIG" }} />
-    <A_1N4148WS name="D_PULSE" pcbX={18.5} pcbY={-28.8} pcbRotation={180}
+    <A_1N4148WS name="D_PULSE" pcbX={18.5} pcbY={-27.9} pcbRotation={180}
       connections={{ anode: "net.PULSE_SIG", cathode: "net.PULSE_LINE" }} />
     <capacitor name="C_PULSE" capacitance="100nF" footprint="0805"
       pcbX={19.6} pcbY={-25} pcbRotation={90}
@@ -130,17 +130,24 @@ export const ESP32AndSensors = () => (
     <resistor name="R_METER" resistance="100k" footprint="0603"
       pcbX={24.1} pcbY={-25} pcbRotation={270}
       connections={{ pin1: "net.VCC_3V3", pin2: "net.PULSE_LINE" }} />
-    {/* PULSE_LINE hand-routed: D_PULSE cathode -> C_PULSE -> R_METER (bottom pin) -> x=25.5 -> J_PULSE pin1 */}
-    <PowerTrace from=".D_PULSE > .cathode" fromFrame={[18.5, -28.8, 180]} to=".C_PULSE > .pin1"
-      via={[[19.67, -26.6], [19.6, -26.6]]} width="0.3mm" />
+    {/* PULSE_LINE hand-routed: J_PULSE pin1 -> straight up to D_PULSE cathode; C_PULSE -> R_METER (bottom pin).
+        The short cathode -> C_PULSE hop is autorouted (keeps the GND escapes around it clean). */}
+    <PowerTrace from=".J_PULSE > .pin1" fromFrame={[20.94, -30.7, 0]} to=".D_PULSE > .cathode"
+      width="0.3mm" />
+    {/* Pulse-cable GND return: J_PULSE pin2 -> right, up x=25 (right of R_METER) -> J_I2C_1 GND.
+        Without it the autorouter forces a GND trace along the bottom edge under the pulse line. */}
+    <PowerTrace from=".J_PULSE > .pin2" fromFrame={[20.94, -30.7, 0]} to=".J_I2C_1 > .pin2"
+      via={[[22.21, -29.6], [25.0, -29.6], [25.0, -21.2], [26.8, -21.2]]} width="0.3mm" />
     <PowerTrace from=".C_PULSE > .pin1" fromFrame={[19.6, -25, 90]} to=".R_METER > .pin2"
       via={[[19.6, -25.86], [24.1, -25.86]]} width="0.3mm" />
-    <PowerTrace from=".R_METER > .pin2" fromFrame={[24.1, -25, 270]} to=".J_PULSE > .pin1"
-      via={[[25.5, -25.82], [25.5, -29.57]]} width="0.3mm" />
+    {/* C_PULSE GND: up and right above R_METER onto the x=25 GND run (left to the autorouter it
+        hugged the bottom board edge) */}
+    <PowerTrace from=".C_PULSE > .pin2" fromFrame={[19.6, -25, 90]} to=".J_I2C_1 > .pin2"
+      via={[[19.6, -23.2], [25.0, -23.2], [25.0, -21.2], [26.8, -21.2]]} width="0.3mm" />
 
     {/* Solar ADC select: 1x3 2.54mm header + jumper cap (shunt), centre pin = SOLAR_ADC divider.
-        Sits above the XIAO (outside the module outline, cap reachable with the XIAO fitted), right
-        below the solar divider, so the VSOLAR/high-impedance part of the path stays short.
+        Sits above the XIAO (outside the module outline, cap reachable with the XIAO fitted). The
+        divider and its 100nF sit under the MPPT cluster, so only the low-impedance SOLAR_ADC run comes here.
         Default cap on pins 2-3 = D0 (ADC1 on XIAO C6/C3/S3/C5 and QT Py C3; marked by the silkscreen bar).
         Move the cap to pins 1-2 = D2 for a QT Py ESP32-S2/S3 (their D0 is ADC2). */}
     <pinheader
@@ -159,16 +166,17 @@ export const ESP32AndSensors = () => (
     <silkscreentext text="D0" pcbX={15.04} pcbY={-8.2} fontSize="0.7mm" />
     {/* default-position bar under ADC + D0 */}
     <silkscreenpath route={[{ x: 11.8, y: -8.8 }, { x: 11.8, y: -9.1 }, { x: 15.7, y: -9.1 }, { x: 15.7, y: -8.8 }]} />
-    {/* Right board edge: pulse input + two shared I2C headers (straight, male).
+    {/* Pulse input on the bottom edge (clear of the bottom-right mounting hole); two shared I2C
+        headers on the right edge (straight, male).
         I2C order from the USB-C end: SDA, SCL, GND, 3V3 (pin4..pin1), matching common AHT20/AHT30/BMP280 modules. */}
     <pinheader
       name="J_PULSE"
       pinCount={2}
       pitch="2.54mm"
       gender="male"
-      pcbX={28}
-      pcbY={-28.3}
-      pcbRotation={90}
+      pcbX={20.94}
+      pcbY={-30.7}
+      pcbRotation={0}
       pinLabels={{ pin1: "PULSE_LINE", pin2: "GND" }}
       connections={{ pin1: "net.PULSE_LINE", pin2: "net.GND" }}
     />
@@ -208,7 +216,7 @@ export const ESP32AndSensors = () => (
     {/* Custom pin labels beside each header row (inboard side, away from the board edge) */}
     <PinLabels x={25.9} align="center_right" y0={-22.31} labels={["3V3", "GND", "SCL", "SDA"]} />
     <PinLabels x={25.9} align="center_right" y0={-9.31} labels={["3V3", "GND", "SCL", "SDA"]} />
-    <PinLabels x={-25.9} align="center_left" y0={-27.16}
+    <PinLabels x={-25.9} align="center_left" y0={-23.16}
       labels={["D3", "D6", "D7", "D8", "D9", "D10", "3V3", "GND"]} />
     {/* Left board edge: spare XIAO pins, labelled with board-independent D-numbers.
         D0/D2 are not repeated here: both are reachable on the J_ADC_SEL header (the one without the cap is free). */}
@@ -218,7 +226,8 @@ export const ESP32AndSensors = () => (
       pitch="2.54mm"
       gender="male"
       pcbX={-28}
-      pcbY={-18.27}
+      pcbY={-14.27}
+      supplierPartNumbers={{ jlcpcb: ["C358689"] }}
       pcbRotation={90}
       pinLabels={{
         pin1: "D3",

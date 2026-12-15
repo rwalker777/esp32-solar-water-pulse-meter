@@ -4,7 +4,8 @@ Solar powered ESP32 water pulse meter: a carrier PCB for a Seeed XIAO (or Adafru
 ## Features
 - Pulse counting in deep sleep by the ESP32's low-power coprocessor (C6 LP core / S3 ULP RISC-V). The main CPU wakes only to report, so no pulses are missed.
 - Single-cell 18650 pack (e.g. 4P) with hardware over-discharge protection, a 3.30V UVLO and a MAX17048 fuel gauge.
-- 12V solar panel charging through a CN3791 MPPT charger, plus USB-C backup charging.
+- 12V solar panel charging through a CN3791 MPPT charger, plus 500mA USB-C backup charging (TP4056) with a charge LED.
+- Battery-temperature guard: an on-board thermistor (coupled to the pack through a thermal pad) or an off-board probe stops both chargers below ~1°C and above ~43°C.
 - Solar panel voltage on an ADC input. It also shows the charger state, so no extra status pins are needed.
 - Isolated, filtered pulse input suited to long meter cable runs.
 - Recovers from a flat battery with no intervention once solar returns.
@@ -13,8 +14,8 @@ Solar powered ESP32 water pulse meter: a carrier PCB for a Seeed XIAO (or Adafru
 ## Repository layout
 | Path | Contents |
 |---|---|
-| [SPEC.md](SPEC.md) | Hardware specification: power architecture, GPIO mapping, board compatibility, sleep current budget, manufacturing rules, open items |
-| `index.tsx`, [components/](components/) | [tscircuit](https://tscircuit.com) PCB design (MPPT charger, battery power, ESP32 + sensors, telemetry) and custom part footprints in `components/parts/` |
+| [SPEC.md](SPEC.md) | Hardware specification: power architecture, GPIO mapping, board compatibility, panel compatibility, I2C peripherals and radio guidance, sleep current budget, manufacturing rules, final-review items |
+| `index.tsx`, [components/](components/) | [tscircuit](https://tscircuit.com) PCB design (MPPT charger, battery power, battery-temperature guard, ESP32 + sensors, telemetry) and custom part footprints in `components/parts/` |
 | [ESPHome-configs/](ESPHome-configs/) | ESPHome firmware. See [ESPHome.md](ESPHome-configs/ESPHome.md) |
 
 ## Supported boards

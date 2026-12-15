@@ -76,7 +76,7 @@ All values are in the meter's own units: `pulse_increment` units per pulse, and 
   - A 1 gal/pulse meter would need ~1,200 gpm to reach it.
   - Behaviour: a second falling edge within 50 ms of a counted pulse is ignored. Only a meter faster than 20 pulses/s would under-count.
 - **No double wakes:** the main CPU sets `hp_awake` at boot and clears it just before sleeping. While it is set, the LP core records the reason in `wake_reason` but doesn't fire another wake.
-- **Cost:** a few nAh per pulse (the LP core runs a few ms per transition). This is negligible next to the ~35µA board floor, at any flow rate.
+- **Cost:** a few nAh per pulse (the LP core runs a few ms per transition). This is negligible next to the ~41µA board floor, at any flow rate.
 
 ### Shared variables (lambdas see them as `ulp_<name>`)
 | Variable | Written by | Meaning |
@@ -192,7 +192,7 @@ The hardware UVLO cuts 3V3 at VBAT 3.30V (~2–3% SOC). The MAX17048 `ALRT` pin 
 - Keep the ESP32 brown-out detector at its default (~2.7V) so it doesn't trip before the UVLO. Near the cut-off the 3V3 rail sags to ~3.0–3.1V; see SPEC.md, Hardware UVLO.
 
 ## Solar charger state from the ADC
-The CN3791 holds the panel at its ~17.2V MPPT setpoint while charging. When it stops drawing current, the panel floats to Voc (~19–21V). This makes the CN3791 `CHRG` pin unnecessary.
+The CN3791 holds the panel at its ~17.3V MPPT setpoint while charging. When it stops drawing current, the panel floats to Voc (~19–21V). This makes the CN3791 `CHRG` pin unnecessary.
 
 | Solar ADC reads | State |
 |---|---|
@@ -204,6 +204,13 @@ The CN3791 holds the panel at its ~17.2V MPPT setpoint while charging. When it s
 
 Calibrate the band edges against a real panel and the ADC tolerance.
 
+The always-on battery-temperature guard (SPEC.md) also produces "> 18.3V and VBAT < 4.1V" whenever the pack is outside ~1–43°C. If a pack DS18B20 is fitted (below), check its temperature before flagging a charger fault.
+
+## Pack temperature (optional)
+The hardware NTC guard stops charging on its own and isn't wired to the ESP32 (SPEC.md explains why). For pack-temperature telemetry, tape a **DS18B20** to the pack and wire it to `J_GPIO`: data on **D3** (C6 `GPIO21`), plus 3V3 and GND, with a 4.7k pull-up from data to 3V3 (many probe cables have one built in).
+- It's digital 1-Wire, so it needs no ADC pin. It draws ~1uA asleep and ~1.5mA for 750ms per reading, which is negligible once per report wake.
+- A commented block in `xiao-esp32c6.yaml` (after the AHT block) sets it up. Read it on each report wake, like the AHT sensor.
+
 ## Solar voltage logging while the main CPU sleeps
 - **C6:** the LP core can't use the SAR ADC (its LP peripherals are LP IO, LP I2C, LP UART and the LP timer). The carrier's I2C (D4/D5) isn't on the C6's fixed LP-I2C pins either. So the C6 samples the solar ADC and the MAX17048 only on its report wakes.
 - **S2/S3:** the ULP RISC-V can read the SAR ADC (shared with the main CPU), so solar voltage can be logged entirely in the ULP.
@@ -214,13 +221,13 @@ Estimates for the XIAO ESP32-C6; measure on the real board.
 
 | Event | Approx. cost |
 |---|---|
-| Board deep-sleep floor (~35µA) | ~0.85 mAh/day |
+| Board deep-sleep floor (~41µA, incl. the ~6µA battery-temperature guard) | ~1.0 mAh/day |
 | Wake, count, back to sleep, **no WiFi** (~0.5s at ~25mA) | ~3–5 µAh |
 | Staying awake, no WiFi (~20mA) | ~330 µAh/min |
 | WiFi connect + publish (~3–6s at ~80–100mA) | ~100–150 µAh |
 | LP-core pulse count (C6) | a few nAh per pulse |
 
-Typical day: a heartbeat plus ~10 usage wakes ≈ 11 × ~125µAh ≈ 1.4 mAh/day, plus ~5 mAh per hour of sprinkler-type flow and the 0.85 mAh/day floor. The LP core's 30 s timer runs add only µAh/day.
+Typical day: a heartbeat plus ~10 usage wakes ≈ 11 × ~125µAh ≈ 1.4 mAh/day, plus ~5 mAh per hour of sprinkler-type flow and the ~1.0 mAh/day floor. The LP core's 30 s timer runs add only µAh/day.
 
 ## Other boards
 ### QT Py ESP32-S3 (ULP RISC-V)
@@ -280,7 +287,7 @@ Typical day: a heartbeat plus ~10 usage wakes ≈ 11 × ~125µAh ≈ 1.4 mAh/day
   - With HA stopped, a usage wake sleeps ~10 s after boot and the log counts the failures. During a long flow, wakes space out (backoff).
   - With the access point off, pressing reset opens Improv BLE for 3 min; a sleep wake doesn't.
 - [ ] OTA during a long flow: the total after the update equals the total before plus the pulses during the upload.
-- [ ] Measure the deep-sleep current (target: ~35µA board total).
+- [ ] Measure the deep-sleep current (target: ~41µA board total, including the ~6µA temperature guard).
 - [ ] **QT Py S3 only:**
   - `esphome compile` builds `ulp_s3/pulse_counter.c` (`ulp_riscv_gpio_get_level`, `ulp_riscv_wakeup_main_processor`), and `wakeup_period` accepts `20ms`;
   - `ulp_runs` increases ~50/s (at 20 ms) while asleep and awake;

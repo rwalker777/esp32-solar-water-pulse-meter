@@ -399,6 +399,18 @@ sensor:
   #     entity_category: diagnostic
   #   update_interval: never     # add a component.update to publish_all
 
+  # Optional pack temperature: DS18B20 taped to the pack, data on J_GPIO D3 (GPIO21) with a
+  # 4.7k pull-up to 3V3. Also needs a top-level bus block:
+  #   one_wire:
+  #     - platform: gpio
+  #       pin: GPIO21            # D3
+  # - platform: dallas_temp
+  #   name: "Battery Temperature"
+  #   id: batt_temp
+  #   accuracy_decimals: 1
+  #   entity_category: diagnostic
+  #   update_interval: never     # add a component.update to publish_all
+
 binary_sensor:
   - platform: status
     name: "Connected"

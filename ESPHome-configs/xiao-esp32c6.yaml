@@ -1,0 +1,646 @@
+# Solar water-meter pulse counter: Seeed XIAO ESP32-C6 on the carrier board.
+# See ESPHome.md (same folder) for how it works, tuning and the Home Assistant side.
+#
+# The LP core (ulp/pulse_counter.c) counts every reed pulse, asleep or awake.
+# The main CPU wakes only to report (see ESPHome.md, "When it reports"):
+#   - COUNT: "Pulses per report" unreported pulses, but not sooner than "Min report interval"
+#            after the last report -> steady reports during sustained flow,
+#   - DELAY: any unreported pulse older than "Max report delay" -> trickle flow,
+#   - HEARTBEAT: every "Heartbeat interval" (1-24 h), aligned to heartbeat_anchor.
+# Leak / flood detection is done in Home Assistant (see ESPHome.md).
+# Pulse debounce is fixed at 50 ms in the ULP (20 pulses/s max; see ESPHome.md).
+# Usage wakes report and go straight back to sleep; heartbeat and power-on wakes stay
+# up for awake_time. A queued OTA can start on any wake (see ESPHome.md).
+# Requires ESPHome >= 2026.8.0 (min_version): deep sleep counts as a good boot, so short
+# wakes never trip safe mode or OTA rollback; the Device Builder delivers queued OTA updates
+# when the device wakes.
+
+substitutions:
+  name: watermeter1
+  friendly_name: WaterMeter1
+  timezone: America/Chicago
+  # --- Meter (all values are in the meter's own units; HA handles display units) ---
+  pulse_increment: "1"           # meter units per pulse (e.g. 1, 10 or 0.1)
+  decimals: "0"                  # 0 for 1 unit/pulse or more, 1 for 0.1
+  meter_unit: gal                # native unit HA needs for device_class water (gal, L, m³, ft³); no conversion is done
+  # --- Wake triggers (defaults; adjustable from HA, saved on the device) ---
+  pulses_per_report: "10"        # COUNT rule (0 = off). Also ~the most usage lost if the battery hits
+                                 # the UVLO cut-off (unsaved pulses since the last wake), plus any
+                                 # usage while the board is off below the cut-off (not counted at all).
+  min_report_interval_min: "1"   # COUNT rule: minimum minutes between usage reports
+  max_report_delay_min: "60"     # DELAY rule: report any unreported usage within this (0 = off)
+  heartbeat_hours: "24"          # default for "Heartbeat interval": 1, 2, 3, 4, 6, 8, 12 or 24
+  heartbeat_anchor: "16:45"      # heartbeats land on this time + multiples of the interval
+                                 # (24 h: daily at 16:45; 6 h: 04:45, 10:45, 16:45, 22:45).
+                                 # Until HA time has synced once after power-on, or with "", it's a plain interval.
+  # --- Behaviour ---
+  connect_timeout: 10s           # max wait for the HA API; on failure the device sleeps (no awake window)
+  awake_time: 30000              # ms awake AFTER the API connects, heartbeat / power-on wakes
+  report_awake_time: 3000        # ms awake AFTER the API connects, usage wakes (count / delay)
+  solar_adc_pin: GPIO0           # D0 = J_ADC_SEL default; GPIO2 if the cap is on D2
+  log_level: WARN
+  prevent_log_level: DEBUG
+
+esphome:
+  name: ${name}
+  min_version: 2026.8.0          # deep sleep = good boot (safe_mode / OTA rollback), sleepy OTA
+  friendly_name: ${friendly_name}
+  includes:
+    - ulp_helpers.h
+  on_boot:
+    - priority: -100
+      then:
+        - lambda: |-
+            using namespace water_meter;
+            bool from_sleep = esp_reset_reason() == ESP_RST_DEEPSLEEP;
+            id(wake_reason_str) = boot_reason(from_sleep ? ulp_wake_reason : 0, id(is_ota_reboot));
+            id(is_ota_reboot) = false;
+
+            if (!from_sleep) {
+              // esp32_ulp has run_on_boot: false, so the LP program is not reloaded yet.
+              // LP SRAM survives OTA reboots, restarts, crashes and watchdog resets: if the
+              // old count is still valid, recover it before reloading wipes it.
+              if (ulp_ram_valid(ulp_magic, ulp_pulse_total, ulp_pulse_total_chk)) {
+                id(saved_total) = id(pulse_base) + (int64_t) ulp_pulse_total;
+                ESP_LOGW("water", "Recovered %u pulses from LP RAM", (unsigned) ulp_pulse_total);
+              } else {
+                ESP_LOGW("water", "LP RAM not valid (power loss): resuming from flash");
+              }
+              id(pulse_base) = id(saved_total);   // the reloaded ULP counter starts at 0
+              id(pulse_ulp).load_and_run();
+              int level = pulse_pin_init();
+              ulp_last_level = level;
+              pulse_pin_arm(level);
+              global_preferences->sync();
+            }
+
+            ulp_hp_awake = 1;                    // no further ULP wakes while awake
+            ulp_cfg_wake_every_n = (uint32_t) id(pulses_per_report_num).state;
+            ulp_cfg_min_interval_s = (uint32_t) id(min_report_interval_num).state * 60;
+            ulp_cfg_max_delay_s = (uint32_t) id(max_report_delay_num).state * 60;
+            id(awake_window_ms) = is_ulp_wake() ? ${report_awake_time} : ${awake_time};
+            id(last_seen_ulp) = ulp_pulse_total;
+        - logger.set_level:
+            level: ${log_level}
+        - logger.log:
+            format: "BOOT REASON (Local): %s"
+            args: ['id(wake_reason_str).c_str()']
+        - script.execute: connection_manager
+
+  on_shutdown:
+    # Runs before deep sleep, OTA reboot and restart: write the total to flash.
+    then:
+      - lambda: |-
+          id(saved_total) = id(pulse_base) + (int64_t) ulp_pulse_total;
+          global_preferences->sync();
+      - output.turn_off: board_led
+
+esp32:
+  board: seeed_xiao_esp32c6
+  cpu_frequency: 80MHZ            # default 160MHz; 80 saves power
+  framework:
+    type: esp-idf                 # esp32_ulp needs ESP-IDF with the native toolchain
+
+safe_mode:
+  boot_is_good_after: 15s
+  # Usage wakes are shorter than this; fine because min_version 2026.8.0 counts an orderly
+  # deep sleep as a good boot (boot_is_good_on_shutdown, default true).
+
+logger:
+  level: ${prevent_log_level}
+  baud_rate: 115200
+
+api:
+  encryption:
+    key: !secret api_encryption
+  on_client_connected:
+    - logger.log: "HA Connected!!"
+    - logger.log:
+        format: "BOOT REASON: %s"
+        args: ['id(wake_reason_str).c_str()']
+    - script.execute: publish_all
+
+ota:
+  - platform: esphome
+    on_begin:
+      then:
+        - script.execute: ota_start_sequence
+    on_error:
+      then:
+        - script.execute: ota_error_sequence
+    on_end:
+      then:
+        # The new firmware reloads the LP program (it may be recompiled with a different memory
+        # layout), so the LP-RAM count can't be relied on across an OTA: save it to flash now.
+        - lambda: |-
+            id(saved_total) = id(pulse_base) + (int64_t) ulp_pulse_total;
+            global_preferences->sync();
+        - logger.log: "OTA finished: total saved to flash, rebooting."
+
+improv_ble:
+  authorizer: none
+  wifi_timeout: 16s
+
+wifi:
+  min_auth_mode: WPA2
+  power_save_mode: HIGH
+  output_power: 20dB
+  fast_connect: false
+  reboot_timeout: 0s              # no reboot if WiFi is down
+  networks:
+    # Optional preferred AP: add  bssid: "XX:XX:XX:XX:XX:XX"  and  priority: 10
+    - ssid: !secret wifi_ssid
+      password: !secret wifi_password
+
+time:
+  - platform: homeassistant
+    id: net_time
+    timezone: ${timezone}
+
+i2c:
+  sda: GPIO22                     # D4
+  scl: GPIO23                     # D5
+  scan: false
+  id: bus_a
+
+esp32_ulp:
+  id: pulse_ulp
+  sources:
+    - ulp/pulse_counter.c
+  wakeup_sources:
+    - lp_io                       # LP core runs on each D1 (LP_GPIO1) transition
+  wakeup_period: 30s              # LP timer: re-checks the DELAY / COUNT rules with no pulse
+  run_on_boot: false              # on_boot recovers the old count first, then loads it
+
+deep_sleep:
+  id: deep_sleep_1
+  sleep_duration: ${heartbeat_hours}h        # default only; go_to_sleep computes the heartbeat
+  # No pin wakeup here: the ULP owns D1 and wakes the CPU itself.
+
+globals:
+  - id: pulse_base                # absolute pulses = pulse_base + ulp_pulse_total
+    type: int64_t
+    restore_value: true
+    initial_value: "0"
+  - id: saved_total               # absolute pulses at the last flash save
+    type: int64_t
+    restore_value: true
+    initial_value: "0"
+  - id: last_seen_ulp             # for detecting pulses while awake
+    type: uint32_t
+    initial_value: "0"
+  - id: wake_reason_str
+    type: std::string
+    initial_value: '"Unknown"'
+  - id: is_ota_reboot
+    type: bool
+    restore_value: true
+    initial_value: "false"
+  - id: ota_in_progress
+    type: bool
+    initial_value: "false"
+  - id: awake_window_ms           # awake_time or report_awake_time, chosen at boot
+    type: uint32_t
+    initial_value: "30000"
+
+# The ULP owns D1 (GPIO1), so there is no gpio binary_sensor / pulse_counter on it.
+# While awake, new pulses are picked up from the ULP counter (interval below).
+
+button:
+  - platform: restart
+    name: "Restart"
+
+output:
+  - platform: gpio
+    id: board_led
+    pin:
+      number: GPIO15
+      ignore_strapping_warning: true
+      inverted: true
+
+number:
+  - platform: template
+    name: "Sync Meter Reading"
+    id: sync_meter_reading
+    icon: mdi:counter
+    entity_category: config
+    min_value: 0
+    max_value: 99999999
+    step: ${pulse_increment}
+    mode: box
+    update_interval: never
+    lambda: return (id(pulse_base) + (int64_t) ulp_pulse_total) * ${pulse_increment};
+    set_action:
+      then:
+        - lambda: |-
+            int64_t target = llround(x / ${pulse_increment});
+            id(pulse_base) = target - (int64_t) ulp_pulse_total;
+            id(saved_total) = target;
+            global_preferences->sync();
+            ESP_LOGW("water", "Meter synced to %.2f", x);
+        - component.update: water_usage
+
+  - platform: template
+    name: "Pulses per report"
+    id: pulses_per_report_num
+    icon: mdi:counter
+    entity_category: config
+    optimistic: true
+    restore_value: true
+    initial_value: ${pulses_per_report}
+    min_value: 0
+    max_value: 1000
+    step: 1
+    mode: box
+    on_value:
+      - lambda: ulp_cfg_wake_every_n = (uint32_t) x;
+
+  - platform: template
+    name: "Min report interval"
+    id: min_report_interval_num
+    icon: mdi:timer-outline
+    entity_category: config
+    unit_of_measurement: min
+    optimistic: true
+    restore_value: true
+    initial_value: ${min_report_interval_min}
+    min_value: 0
+    max_value: 1440
+    step: 1
+    mode: box
+    on_value:
+      - lambda: ulp_cfg_min_interval_s = (uint32_t) x * 60;
+
+  - platform: template
+    name: "Max report delay"
+    id: max_report_delay_num
+    icon: mdi:timer-alert-outline
+    entity_category: config
+    unit_of_measurement: min
+    optimistic: true
+    restore_value: true
+    initial_value: ${max_report_delay_min}
+    min_value: 0
+    max_value: 1440
+    step: 1
+    mode: box
+    on_value:
+      - lambda: ulp_cfg_max_delay_s = (uint32_t) x * 60;
+
+select:
+  # Divisors of 24 only, so the slots line up with heartbeat_anchor every day.
+  - platform: template
+    name: "Heartbeat interval"
+    id: heartbeat_interval
+    icon: mdi:timer-sand
+    entity_category: config
+    optimistic: true
+    restore_value: true
+    options: ["1 h", "2 h", "3 h", "4 h", "6 h", "8 h", "12 h", "24 h"]
+    initial_option: "${heartbeat_hours} h"
+
+switch:
+  - platform: gpio
+    pin: GPIO14
+    id: antenna_select
+    name: "External Antenna Mode"
+    internal: true
+    restore_mode: ALWAYS_ON       # ON = external U.FL antenna, OFF = on-board
+
+  - platform: gpio
+    pin:
+      number: GPIO3
+      inverted: true
+    id: antenna_power
+    name: "RF Switch Power"
+    internal: true
+    restore_mode: ALWAYS_ON
+
+  - platform: template
+    name: "Prevent Sleep"
+    id: prevent_sleep_override
+    icon: mdi:sleep-off
+    entity_category: config
+    restore_mode: RESTORE_DEFAULT_OFF
+    optimistic: true
+    on_turn_on:
+      then:
+        - logger.log: "Sleep Override Enabled. Setting log level to ${prevent_log_level}."
+        - logger.set_level:
+            level: ${prevent_log_level}
+    on_turn_off:
+      then:
+        - logger.log: "Sleep Override Disabled. Restarting timer and setting log to ${log_level}."
+        - logger.set_level:
+            level: ${log_level}
+        - script.execute: keep_awake_timer
+
+sensor:
+  - platform: template
+    name: "Total Water Usage"
+    id: water_usage
+    unit_of_measurement: ${meter_unit}
+    accuracy_decimals: ${decimals}
+    state_class: total_increasing
+    device_class: water
+    update_interval: never
+    lambda: return (id(pulse_base) + (int64_t) ulp_pulse_total) * ${pulse_increment};
+
+  - platform: max17048
+    id: fuel_gauge
+    update_interval: never        # read in publish_all; the gauge auto-hibernates (~3uA), no sleep_mode
+    battery_voltage:
+      name: "Battery Voltage"
+      id: batt_voltage
+      entity_category: diagnostic
+    battery_level:
+      name: "Battery Level"
+      id: batt_level
+      device_class: battery
+      entity_category: diagnostic
+    rate:
+      name: "Battery Charge Rate"   # %/h, positive while charging
+      id: batt_rate
+      entity_category: diagnostic
+
+  - platform: adc
+    name: "Solar Voltage"
+    id: solar_voltage
+    pin: ${solar_adc_pin}
+    attenuation: 12db
+    update_interval: never        # read in publish_all on each connect
+    accuracy_decimals: 1
+    entity_category: diagnostic
+    filters:
+      - multiply: 10.09           # 1M / 110k divider
+
+  - platform: wifi_signal
+    name: "WiFi Signal dB"
+    id: wifi_signal_db
+    update_interval: never        # read in publish_all on each connect
+    entity_category: diagnostic
+
+  - platform: internal_temperature
+    name: "CPU Temperature"
+    id: cpu_temp
+    update_interval: never        # read in publish_all on each connect
+    accuracy_decimals: 1
+    entity_category: diagnostic
+
+  # Optional AHT20/AHT30 on J_I2C_1 / J_I2C_2:
+  # - platform: aht10
+  #   variant: AHT20
+  #   id: aht_sensor
+  #   temperature:
+  #     name: "Enclosure Temperature"
+  #     entity_category: diagnostic
+  #   humidity:
+  #     name: "Enclosure Humidity"
+  #     entity_category: diagnostic
+  #   update_interval: never     # add a component.update to publish_all
+
+binary_sensor:
+  - platform: status
+    name: "Connected"
+    entity_category: diagnostic
+
+  - platform: template
+    name: "Battery Low"
+    id: battery_low
+    device_class: battery         # binary: on = low
+    entity_category: diagnostic
+    lambda: |-
+      // Warning well above the 3.30V hardware UVLO (see ESPHome.md)
+      if (isnan(id(batt_voltage).state)) return {};
+      return id(batt_level).state < 15 || id(batt_voltage).state < 3.55;
+
+  - platform: template
+    name: "Battery Critical"
+    id: battery_critical
+    device_class: battery
+    entity_category: diagnostic
+    lambda: |-
+      if (isnan(id(batt_voltage).state)) return {};
+      return id(batt_voltage).state < 3.40;
+
+text_sensor:
+  - platform: wifi_info
+    ip_address:
+      name: IP Address
+    bssid:
+      name: BSSID
+
+  - platform: template
+    name: "Last Wake Reason"
+    id: last_wake_log
+    icon: mdi:message-text-clock
+    entity_category: diagnostic
+    update_interval: never
+    lambda: return id(wake_reason_str);
+
+  - platform: template
+    name: "Solar Charger State"
+    id: solar_charger_state
+    entity_category: diagnostic
+    update_interval: never
+    lambda: |-
+      // CN3791 holds the panel at ~17.2V (MPPT) while charging; it floats to Voc otherwise.
+      float v = id(solar_voltage).state;
+      if (isnan(v)) return {"Unknown"};
+      if (v < 1.0) return {"Dark"};
+      if (v < 16.5) return {"Too Dim to Charge"};
+      if (v <= 18.3) return {"Charging (MPPT)"};
+      if (!isnan(id(batt_voltage).state) && id(batt_voltage).state >= 4.1) return {"Full (Idle)"};
+      return {"Not Charging - Check Charger"};
+
+interval:
+  # While awake: publish pulses counted by the ULP live. (This does NOT extend the awake
+  # window: during long flows the COUNT rule's short wakes are ~5x cheaper than staying up.)
+  - interval: 200ms
+    then:
+      - lambda: |-
+          uint32_t t = ulp_pulse_total;
+          if (t == id(last_seen_ulp)) return;
+          id(last_seen_ulp) = t;
+          id(water_usage).update();
+          id(pulse_board_led).execute();
+
+script:
+  - id: publish_all
+    mode: restart
+    then:
+      - component.update: fuel_gauge
+      - component.update: solar_voltage
+      - component.update: wifi_signal_db
+      - component.update: cpu_temp
+      - component.update: water_usage
+      - component.update: last_wake_log
+      - component.update: solar_charger_state
+      - component.update: sync_meter_reading
+
+  - id: pulse_board_led
+    mode: restart
+    then:
+      - output.turn_on: board_led
+      - delay: 100ms
+      - output.turn_off: board_led
+
+  - id: connecting_blinker
+    mode: single
+    then:
+      - while:
+          condition:
+            not: api.connected
+          then:
+            - output.turn_on: board_led
+            - delay: 100ms
+            - output.turn_off: board_led
+            - delay: 100ms
+            - output.turn_on: board_led
+            - delay: 100ms
+            - output.turn_off: board_led
+            - delay: 1000ms
+
+  - id: ota_blinker
+    mode: single
+    then:
+      - while:
+          condition:
+            lambda: return true;
+          then:
+            - output.turn_on: board_led
+            - delay: 50ms
+            - output.turn_off: board_led
+            - delay: 50ms
+
+  - id: ota_start_sequence
+    mode: single
+    then:
+      - globals.set:
+          id: is_ota_reboot
+          value: "true"
+      - globals.set:
+          id: ota_in_progress
+          value: "true"
+      - script.stop: keep_awake_timer   # never sleep in the middle of an upload
+      - logger.log: "OTA Update Started! Strobing LED..."
+      - script.execute: ota_blinker
+
+  - id: ota_error_sequence
+    mode: single
+    then:
+      - globals.set:
+          id: is_ota_reboot
+          value: "false"
+      - globals.set:
+          id: ota_in_progress
+          value: "false"
+      - logger.log: "OTA Failed!!!!"
+      - script.stop: ota_blinker
+      - output.turn_off: board_led
+      - script.execute: keep_awake_timer
+
+  # Connect, or give up quickly. Awake time on failure = connect_timeout, then straight to sleep.
+  # Improv BLE (WiFi re-provisioning) is offered only when a person triggered the boot
+  # (power-on / reset button) AND WiFi itself failed: never on sleep wakes, never when only
+  # HA is down. To re-provision WiFi: press reset, then use Improv within 3 minutes.
+  - id: connection_manager
+    mode: single
+    then:
+      - script.execute: connecting_blinker
+      - wait_until:
+          condition: api.connected
+          timeout: ${connect_timeout}
+      - script.stop: connecting_blinker
+      - output.turn_off: board_led
+      - if:
+          condition: api.connected
+          then:
+            - lambda: ulp_hp_conn_fails = 0;
+            - script.execute: keep_awake_timer
+          else:
+            - lambda: |-
+                if (ulp_hp_conn_fails < 16) ulp_hp_conn_fails++;
+                ESP_LOGW("water", "No HA connection (%s), consecutive failures: %u",
+                         wifi::global_wifi_component->is_connected() ? "WiFi up, API not answering" : "WiFi down",
+                         (unsigned) ulp_hp_conn_fails);
+            - if:
+                condition:
+                  and:
+                    - not: wifi.connected
+                    - lambda: return water_meter::user_boot();
+                then:
+                  - logger.log:
+                      level: ERROR
+                      format: "WiFi not connecting after power-on/reset: Improv BLE setup for 3 minutes."
+                  - output.turn_on: board_led
+                  - wait_until:
+                      condition: api.connected
+                      timeout: 180s
+                  - output.turn_off: board_led
+                  - if:
+                      condition: api.connected
+                      then:
+                        - lambda: ulp_hp_conn_fails = 0;
+                        - script.execute: keep_awake_timer
+                      else:
+                        - script.execute: go_to_sleep
+                else:
+                  - script.execute: go_to_sleep   # data is safe (LP RAM + flash); report next wake
+
+  - id: keep_awake_timer
+    mode: restart
+    then:
+      - delay: !lambda return id(awake_window_ms);
+      - if:
+          condition:
+            switch.is_on: prevent_sleep_override
+          then:
+            - logger.log: "Deep sleep disabled by toggle, staying Awake!!"
+          else:
+            - component.update: fuel_gauge      # fresh readings for the solar check
+            - component.update: solar_voltage
+            - if:
+                condition:
+                  # Battery full and panel floating at Voc: spare solar energy, stay awake (max 15 min)
+                  and:
+                    - sensor.in_range:
+                        id: solar_voltage
+                        above: 18.3
+                    - sensor.in_range:
+                        id: batt_voltage
+                        above: 4.1
+                    - lambda: return millis() < 900000;
+                then:
+                  - logger.log: "Excess solar energy detected! Restarting timer to stay awake."
+                  - script.execute: keep_awake_timer
+                else:
+                  - script.execute: go_to_sleep
+
+  - id: go_to_sleep
+    mode: single
+    then:
+      - if:
+          condition:
+            lambda: return id(ota_in_progress);
+          then:
+            - logger.log: "OTA in progress, not sleeping."
+          else:
+            - lambda: |-
+                // Hand wake decisions back to the ULP: counts and the age clock restart here.
+                // While connects keep failing, back the COUNT rule off (see backoff_interval_s).
+                ulp_cfg_min_interval_s = water_meter::backoff_interval_s(
+                    (uint32_t) id(min_report_interval_num).state * 60,
+                    (uint32_t) id(max_report_delay_num).state * 60, ulp_hp_conn_fails);
+                ulp_reported_total = ulp_pulse_total;
+                ulp_mark_report = 1;
+                ulp_wake_reason = 0;
+                ulp_hp_awake = 0;
+            - logger.log: "Entering deep sleep."
+            - deep_sleep.enter:
+                id: deep_sleep_1
+                sleep_duration: !lambda |-
+                  static const uint8_t HOURS[] = {1, 2, 3, 4, 6, 8, 12, 24};
+                  auto i = id(heartbeat_interval).active_index();
+                  uint32_t h = (i.has_value() && *i < 8) ? HOURS[*i] : 24;
+                  return water_meter::sleep_ms(h, "${heartbeat_anchor}", id(net_time).now());

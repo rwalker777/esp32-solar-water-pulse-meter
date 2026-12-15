@@ -1,0 +1,25 @@
+{
+  "name": "esp32-solar-water-pulse-meter",
+  "version": "0.0.1",
+  "description": "Solar-powered ESP32 water pulse meter PCB design.",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tscircuit dev",
+    "build": "tscircuit build",
+    "check": "tscircuit check"
+  },
+  "devDependencies": {
+    "nanoid": "^5.1.16",
+    "tscircuit": "^0.0.3346",
+    "typescript": "^5.0.0"
+  },
+  "keywords": [
+    "tscircuit",
+    "esp32",
+    "solar",
+    "water-meter",
+    "pcb"
+  ],
+  "license": "MIT"
+}

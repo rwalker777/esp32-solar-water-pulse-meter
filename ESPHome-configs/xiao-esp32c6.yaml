@@ -3,14 +3,16 @@
 #
 # The LP core (ulp/pulse_counter.c) counts every reed pulse, asleep or awake.
 # The main CPU wakes only to report (see ESPHome.md, "When it reports"):
-#   - COUNT: "Pulses per report" unreported pulses, but not sooner than "Min report interval"
-#            after the last report -> steady reports during sustained flow,
-#   - DELAY: any unreported pulse older than "Max report delay" -> trickle flow,
-#   - HEARTBEAT: every "Heartbeat interval" (1-24 h), aligned to heartbeat_anchor.
+#   - USAGE (Normal power mode): on every pulse. It then stays connected, publishing each
+#     pulse live, until no pulse has arrived for next_pulse_wait.
+#   - BATCHED (battery saver, SOC < 10% / < 5%): unreported usage at most every 15 min / 1 h;
+#     the first pulse after a quiet period that long wakes it at once.
+#   - HEARTBEAT: every "Heartbeat interval" (1-24 h), aligned to heartbeat_anchor. In the last
+#     power mode (VCELL < 3.40 V) usage is reported only with the heartbeat.
 # Leak / flood detection is done in Home Assistant (see ESPHome.md).
 # Pulse debounce is fixed at 50 ms in the ULP (20 pulses/s max; see ESPHome.md).
-# Usage wakes report and go straight back to sleep; heartbeat and power-on wakes stay
-# up for awake_time. A queued OTA can start on any wake (see ESPHome.md).
+# Heartbeat and power-on wakes stay up for awake_time. A queued OTA can start on any wake
+# (see ESPHome.md).
 # Requires ESPHome >= 2026.8.0 (min_version): deep sleep counts as a good boot, so short
 # wakes never trip safe mode or OTA rollback; the Device Builder delivers queued OTA updates
 # when the device wakes.
@@ -23,12 +25,10 @@ substitutions:
   pulse_increment: "1"           # meter units per pulse (e.g. 1, 10 or 0.1)
   decimals: "0"                  # 0 for 1 unit/pulse or more, 1 for 0.1
   meter_unit: gal                # native unit HA needs for device_class water (gal, L, m³, ft³); no conversion is done
-  # --- Wake triggers (defaults; adjustable from HA, saved on the device) ---
-  pulses_per_report: "10"        # COUNT rule (0 = off). Also ~the most usage lost if the battery hits
-                                 # the UVLO cut-off (unsaved pulses since the last wake), plus any
-                                 # usage while the board is off below the cut-off (not counted at all).
-  min_report_interval_min: "1"   # COUNT rule: minimum minutes between usage reports
-  max_report_delay_min: "60"     # DELAY rule: report any unreported usage within this (0 = off)
+  # --- Reporting (power modes: see ESPHome.md) ---
+  next_pulse_wait: "20000"       # ms: Normal mode stays connected until no pulse for this long.
+                                 # Not a meter setting: it is ~the break-even between staying
+                                 # connected and waking again (see ESPHome.md, "Next-pulse wait").
   heartbeat_hours: "24"          # default for "Heartbeat interval": 1, 2, 3, 4, 6, 8, 12 or 24
   heartbeat_anchor: "16:45"      # heartbeats land on this time + multiples of the interval
                                  # (24 h: daily at 16:45; 6 h: 04:45, 10:45, 16:45, 22:45).
@@ -36,7 +36,7 @@ substitutions:
   # --- Behaviour ---
   connect_timeout: 10s           # max wait for the HA API; on failure the device sleeps (no awake window)
   awake_time: 30000              # ms awake AFTER the API connects, heartbeat / power-on wakes
-  report_awake_time: 3000        # ms awake AFTER the API connects, usage wakes (count / delay)
+  report_awake_time: 3000        # ms awake AFTER the API connects, usage wakes (and next_pulse_wait)
   solar_adc_pin: GPIO0           # D0 = J_ADC_SEL default; GPIO2 if the cap is on D2
   log_level: WARN
   prevent_log_level: DEBUG
@@ -75,16 +75,17 @@ esphome:
             }
 
             ulp_hp_awake = 1;                    // no further ULP wakes while awake
-            ulp_cfg_wake_every_n = (uint32_t) id(pulses_per_report_num).state;
-            ulp_cfg_min_interval_s = (uint32_t) id(min_report_interval_num).state * 60;
-            ulp_cfg_max_delay_s = (uint32_t) id(max_report_delay_num).state * 60;
+            // The ULP wake rules are set in go_to_sleep, from the power mode.
             id(awake_window_ms) = is_ulp_wake() ? ${report_awake_time} : ${awake_time};
             id(last_seen_ulp) = ulp_pulse_total;
+            // A Normal-mode usage wake is a pulse that just arrived: start the next-pulse wait.
+            id(flow_seen) = is_ulp_wake() && (ulp_wake_reason & WAKE_COUNT);
+            id(last_pulse_ms) = millis();
         - logger.set_level:
             level: ${log_level}
         - logger.log:
-            format: "BOOT REASON (Local): %s"
-            args: ['id(wake_reason_str).c_str()']
+            format: "BOOT REASON (Local): %s, power mode: %s"
+            args: ['id(wake_reason_str).c_str()', 'water_meter::power_mode_name(id(power_mode))']
         - script.execute: connection_manager
 
   on_shutdown:
@@ -189,6 +190,16 @@ globals:
   - id: last_seen_ulp             # for detecting pulses while awake
     type: uint32_t
     initial_value: "0"
+  - id: last_pulse_ms             # millis() of the newest pulse this wake (next-pulse wait)
+    type: uint32_t
+    initial_value: "0"
+  - id: flow_seen                 # last_pulse_ms is valid (a pulse this wake, or a usage wake)
+    type: bool
+    initial_value: "false"
+  - id: power_mode                # water_meter::PowerMode, kept for the hysteresis
+    type: uint8_t
+    restore_value: true
+    initial_value: "0"
   - id: wake_reason_str
     type: std::string
     initial_value: '"Unknown"'
@@ -239,53 +250,6 @@ number:
             global_preferences->sync();
             ESP_LOGW("water", "Meter synced to %.2f", x);
         - component.update: water_usage
-
-  - platform: template
-    name: "Pulses per report"
-    id: pulses_per_report_num
-    icon: mdi:counter
-    entity_category: config
-    optimistic: true
-    restore_value: true
-    initial_value: ${pulses_per_report}
-    min_value: 0
-    max_value: 1000
-    step: 1
-    mode: box
-    on_value:
-      - lambda: ulp_cfg_wake_every_n = (uint32_t) x;
-
-  - platform: template
-    name: "Min report interval"
-    id: min_report_interval_num
-    icon: mdi:timer-outline
-    entity_category: config
-    unit_of_measurement: min
-    optimistic: true
-    restore_value: true
-    initial_value: ${min_report_interval_min}
-    min_value: 0
-    max_value: 1440
-    step: 1
-    mode: box
-    on_value:
-      - lambda: ulp_cfg_min_interval_s = (uint32_t) x * 60;
-
-  - platform: template
-    name: "Max report delay"
-    id: max_report_delay_num
-    icon: mdi:timer-alert-outline
-    entity_category: config
-    unit_of_measurement: min
-    optimistic: true
-    restore_value: true
-    initial_value: ${max_report_delay_min}
-    min_value: 0
-    max_value: 1440
-    step: 1
-    mode: box
-    on_value:
-      - lambda: ulp_cfg_max_delay_s = (uint32_t) x * 60;
 
 select:
   # Divisors of 24 only, so the slots line up with heartbeat_anchor every day.
@@ -451,6 +415,14 @@ text_sensor:
     lambda: return id(wake_reason_str);
 
   - platform: template
+    name: "Power Mode"
+    id: power_mode_text
+    icon: mdi:battery-heart-variant
+    entity_category: diagnostic
+    update_interval: never
+    lambda: return std::string(water_meter::power_mode_name(id(power_mode)));
+
+  - platform: template
     name: "Solar Charger State"
     id: solar_charger_state
     entity_category: diagnostic
@@ -466,22 +438,42 @@ text_sensor:
       return {"Not Charging - Check Charger"};
 
 interval:
-  # While awake: publish pulses counted by the ULP live. (This does NOT extend the awake
-  # window: during long flows the COUNT rule's short wakes are ~5x cheaper than staying up.)
+  # While awake: publish pulses counted by the ULP live. In Normal mode each pulse also
+  # restarts the next-pulse wait (keep_awake_timer).
   - interval: 200ms
     then:
       - lambda: |-
           uint32_t t = ulp_pulse_total;
           if (t == id(last_seen_ulp)) return;
           id(last_seen_ulp) = t;
+          id(last_pulse_ms) = millis();
+          id(flow_seen) = true;
           id(water_usage).update();
           id(pulse_board_led).execute();
+
+  # Long awake periods (a long flow, Prevent Sleep, spare solar): refresh battery, solar and
+  # signal every minute, so the power mode follows the battery during a long flow.
+  - interval: 60s
+    then:
+      - lambda: |-
+          // A long flow keeps the device up: save the total to flash every minute as well,
+          // so a power loss can't leave the device behind what HA has already recorded.
+          int64_t t = id(pulse_base) + (int64_t) ulp_pulse_total;
+          if (t != id(saved_total)) {
+            id(saved_total) = t;
+            global_preferences->sync();
+          }
+      - if:
+          condition: api.connected
+          then:
+            - script.execute: publish_all
 
 script:
   - id: publish_all
     mode: restart
     then:
       - component.update: fuel_gauge
+      - script.execute: update_power_mode
       - component.update: solar_voltage
       - component.update: wifi_signal_db
       - component.update: cpu_temp
@@ -489,6 +481,21 @@ script:
       - component.update: last_wake_log
       - component.update: solar_charger_state
       - component.update: sync_meter_reading
+
+  # Power mode from the latest fuel-gauge reading (thresholds: water_meter::next_power_mode).
+  - id: update_power_mode
+    mode: queued
+    then:
+      - lambda: |-
+          uint8_t m = water_meter::next_power_mode(id(power_mode), id(batt_level).state,
+                                                   id(batt_voltage).state);
+          if (m != id(power_mode)) {
+            ESP_LOGW("water", "Power mode: %s -> %s (SOC %.1f%%, %.3f V)",
+                     water_meter::power_mode_name(id(power_mode)), water_meter::power_mode_name(m),
+                     id(batt_level).state, id(batt_voltage).state);
+            id(power_mode) = m;
+          }
+      - component.update: power_mode_text
 
   - id: pulse_board_led
     mode: restart
@@ -604,6 +611,17 @@ script:
     mode: restart
     then:
       - delay: !lambda return id(awake_window_ms);
+      # Normal mode: stay connected while pulses keep coming, until none for next_pulse_wait.
+      # Ends early if HA disconnects or a battery-saver mode starts (the count is safe).
+      - while:
+          condition:
+            and:
+              - api.connected
+              - lambda: |-
+                  return id(power_mode) == water_meter::MODE_NORMAL && id(flow_seen) &&
+                         millis() - id(last_pulse_ms) < ${next_pulse_wait};
+          then:
+            - delay: 1s
       - if:
           condition:
             switch.is_on: prevent_sleep_override
@@ -638,12 +656,15 @@ script:
           then:
             - logger.log: "OTA in progress, not sleeping."
           else:
+            - component.update: fuel_gauge        # fresh reading for the power mode
+            - script.execute: update_power_mode
             - lambda: |-
-                // Hand wake decisions back to the ULP: counts and the age clock restart here.
-                // While connects keep failing, back the COUNT rule off (see backoff_interval_s).
-                ulp_cfg_min_interval_s = water_meter::backoff_interval_s(
-                    (uint32_t) id(min_report_interval_num).state * 60,
-                    (uint32_t) id(max_report_delay_num).state * 60, ulp_hp_conn_fails);
+                // Hand wake decisions back to the ULP: rules from the power mode, backed off
+                // while connects keep failing (ulp_rules). Counts and the age clock restart here.
+                auto r = water_meter::ulp_rules(id(power_mode), ulp_hp_conn_fails);
+                ulp_cfg_wake_every_n = r.every_n;
+                ulp_cfg_min_interval_s = r.min_interval_s;
+                ulp_cfg_max_delay_s = r.max_delay_s;
                 ulp_reported_total = ulp_pulse_total;
                 ulp_mark_report = 1;
                 ulp_wake_reason = 0;

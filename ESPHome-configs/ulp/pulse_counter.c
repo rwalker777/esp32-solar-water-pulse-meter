@@ -17,8 +17,9 @@
  * The program runs on every pin transition AND every esp32_ulp wakeup_period (LP timer,
  * 30 s), so time-based rules work even when no pulse arrives. With p = unreported pulses
  * and age = time since the last report, it wakes the main CPU when:
- *   COUNT: p >= cfg_wake_every_n  and  age >= cfg_min_interval_s   (sustained flow)
- *   DELAY: p >= 1                 and  age >= cfg_max_delay_s      (trickle flow)
+ *   COUNT: p >= cfg_wake_every_n  and  age >= cfg_min_interval_s   (Normal mode: every pulse)
+ *   DELAY: p >= 1                 and  age >= cfg_max_delay_s      (battery saver: batched)
+ * The main CPU sets the thresholds before every sleep, from its power mode (ESPHome.md).
  * Either threshold set to 0 disables that rule. Leak / flood detection is left to
  * Home Assistant, which sees the whole usage history.
  *
@@ -52,9 +53,9 @@
 #define WAKE_DELAY      0x02u
 
 /* ---- Configuration, written by the main CPU on every boot ---- */
-uint32_t cfg_wake_every_n = 10;       /* COUNT: pulses per report (0 = off) */
-uint32_t cfg_min_interval_s = 60;     /* COUNT: no count report sooner than this after the last */
-uint32_t cfg_max_delay_s = 3600;      /* DELAY: unreported usage is reported within this (0 = off) */
+uint32_t cfg_wake_every_n = 1;        /* COUNT: wake at this many unreported pulses (0 = off) */
+uint32_t cfg_min_interval_s = 0;      /* COUNT: not sooner than this after the last report */
+uint32_t cfg_max_delay_s = 0;         /* DELAY: unreported usage is reported within this (0 = off) */
 
 /* ---- Shared state ---- */
 uint32_t magic = PULSE_MAGIC;          /* validity marker for recovery after a reset */

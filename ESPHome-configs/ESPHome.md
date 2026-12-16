@@ -26,28 +26,33 @@ Build: `esphome run xiao-esp32c6.yaml` (or `qtpy-esp32s3.yaml`). It needs **ESPH
 The C6 LP core counts **every** pulse, whether the main CPU is in deep sleep or awake. The main CPU wakes only to report.
 
 ### When it reports
-The LP core runs on every pin transition and also every 30 s on its own LP timer (`esp32_ulp: wakeup_period`), so time-based rules work with no pulse arriving. With *p* = unreported pulses and *age* = time since the last report:
+The LP core runs on every pin transition and also every 30 s on its own LP timer (`esp32_ulp: wakeup_period`), so time-based rules work with no pulse arriving. What wakes the main CPU depends on the **power mode**, which follows the battery (see [Power modes](#power-modes)):
 
-| Rule | Wakes when | HA entity (config) | Default |
-|---|---|---|---|
-| **COUNT**: sustained flow | *p* ≥ **Pulses per report** and *age* ≥ **Min report interval** | Pulses per report / Min report interval | 10 / 1 min |
-| **DELAY**: trickle flow | *p* ≥ 1 and *age* ≥ **Max report delay** | Max report delay | 60 min |
-| **HEARTBEAT**: idle status | every **Heartbeat interval**, aligned to `heartbeat_anchor` | Heartbeat interval (select: 1, 2, 3, 4, 6, 8, 12, 24 h) / `heartbeat_anchor` | 24 h / 16:45 |
+| Power mode | Usage wakes | After connecting |
+|---|---|---|
+| **Normal** | on every pulse | Stays connected, publishing each pulse live, until no pulse has arrived for `next_pulse_wait` (20 s) |
+| **Battery Saver (15 min)** | unreported usage, at most every 15 min | Reports and sleeps (`report_awake_time`, 3 s) |
+| **Battery Saver (1 h)** | unreported usage, at most every hour | Reports and sleeps |
+| **Heartbeat Only** | none: usage goes out with the heartbeat | |
 
-Any rule set to 0 is off. Examples on a 1 gal/pulse meter with the defaults:
+- **Heartbeat, in every mode:** every **Heartbeat interval**, aligned to `heartbeat_anchor` (default daily at 16:45). It reports battery, solar, signal and any unreported usage.
+- **In Normal mode, HA gets usage at the right time.** ESPHome sends states with no timestamp, so HA records each value when it arrives. Every pulse arrives within ~5 s (boot and connect, for the first pulse of a flow) or ~0.2 s (while connected), so HA's history and the Energy dashboard put usage in the right minute.
+- **Battery-saver batching counts from the last report.** A pulse wakes the device at once if the last report (usage or heartbeat) is at least the batch period old. Otherwise it waits until it is. So after a quiet spell the first pulse is still reported in ~5 s, usage wakes come at most once per period, and the rest of the usage arrives in lumps up to a period late.
 
-| Flow | Behaviour |
-|---|---|
-| Sprinklers, 7 gpm (a pulse every ~8.5 s) | COUNT: a report every ~86 s while they run, a steady series for HA to derive the flow rate |
-| Pool auto-fill, 0.1 gpm (a pulse every 10 min) | DELAY: one report an hour carrying ~6 gal (not every pulse, and not after 16 h) |
-| A 2 gal hand wash, then nothing | DELAY: reported within the hour |
-| No use all day | HEARTBEAT only: battery, solar and signal at 16:45 |
+Examples on a 1 gal/pulse meter (estimates):
 
-- **Usage wakes are short.** Count and delay wakes connect, publish and sleep `report_awake_time` (3 s) **after the API connects**. The total is about 1 s of boot, 2–5 s of WiFi + API, and 3 s.
-  - At 7 gpm that's ~42 short wakes an hour, roughly 5 mAh/h.
-  - Staying connected through the flow would cost roughly 25 mAh/h.
-  - When spare solar is available (battery full, panel at Voc), it stays awake anyway (see below).
-- **Heartbeat, power-on and reboot wakes** stay up for `awake_time` (30 s after the API connects). The longer window is for changing settings and for a slower sensor read.
+| Use | Normal | Battery Saver (15 min) |
+|---|---|---|
+| Hand wash or flush (2 pulses 30 s apart) | live · ~0.45 mAh (2 wakes) | 1st in ~5 s, 2nd ≤15 min · ~0.25 mAh |
+| Shower, 10 min at 2 gpm (a pulse every 30 s) | live · ~4.5 mAh (a wake per pulse) | ≤15 min late · ~0.25 mAh |
+| Sprinklers, 1 h at 7 gpm (a pulse every 8.5 s) | live · ~25 mAh (one connection) | ≤15 min late · ~0.6 mAh |
+| Pool auto-fill, 8 h at 0.1 gpm (a pulse every 10 min) | ~5 s · ~11 mAh | ≤15 min late · ~4 mAh |
+| No use all day | heartbeat only · ~1.1 mAh/day including the board floor | the same |
+
+- **Typical day in Normal mode** (10 flushes, 2 showers, 1 h of sprinklers): ~40 mAh. A 4P pack (~10 Ah) would last ~8 months of that with no sun at all, and the panel covers it.
+- **The worst case is a fast leak that never stops**, e.g. a running toilet on a 0.1 L/pulse meter (a pulse every 12 s). It keeps the device connected: ~600 mAh/day, until the battery drops into Battery Saver at 10%, about 2 weeks without sun. HA's [leak alerts](#leak--flood-detection-in-ha-not-on-the-device) should catch it long before.
+- **Heartbeat, power-on and reboot wakes** stay up for `awake_time` (30 s after the API connects), for changing settings and a slower sensor read. Pulses during that window are published live, and in Normal mode they start the next-pulse wait too.
+- **Spare solar** (battery full, panel at Voc) keeps it awake anyway, for up to 15 min (see below).
 - **A queued OTA can start on any wake** that connects, usage or heartbeat. ESPHome has no runtime switch to refuse one, and once it starts `on_begin` holds the device awake. No usage is lost:
   - the LP core keeps counting through the upload;
   - `ota: on_end` and `on_shutdown` save the total to flash just before the reboot;
@@ -58,7 +63,49 @@ Any rule set to 0 is off. Examples on a 1 gal/pulse meter with the defaults:
   - The next slot is recomputed from HA time at every wake, so errors don't accumulate. Within one long sleep it can still be off by several minutes: the XIAO C6 has no 32 kHz crystal, and the RC sleep clock varies with temperature.
   - If the next slot is closer than 60 min (or half the interval, if that's shorter), it's skipped. This stops a usage wake just before a slot causing a back-to-back report. A wake that lands a few minutes early through clock drift also skips to the following slot.
   - **Fallback:** until HA time has synced once after a power-on (system time is kept across deep sleep, so later wakes stay aligned even if HA is unreachable), or `heartbeat_anchor` is `""`, it's a plain interval from now. The max sleep is 24 h either way, so the device always checks in at least daily.
-- The HA numbers are saved on the device and pushed to the LP core on every boot. To change them, turn on **Prevent Sleep**, wait for the next wake (or a heartbeat), change them, then turn it off.
+- **Heartbeat interval** is saved on the device. To change it, turn on **Prevent Sleep**, wait for the next wake (or a heartbeat), change it, then turn Prevent Sleep off.
+
+### Power modes
+The mode is worked out from the MAX17048 reading on every wake (just before sleeping, even when HA was unreachable) and every minute while awake. The **Power Mode** entity shows it in HA, and the log notes every change. The thresholds are in `next_power_mode()` in the helpers header.
+
+| Mode | Enters at | Leaves at | Usage reports |
+|---|---|---|---|
+| Normal | | | every pulse, live |
+| Battery Saver (15 min) | SOC < 10% | SOC ≥ 13% | batched, ≤15 min late |
+| Battery Saver (1 h) | SOC < 5% **or** VCELL < 3.50 V | SOC ≥ 8% **and** VCELL ≥ 3.55 V | batched, ≤1 h late |
+| Heartbeat Only | VCELL < 3.40 V (= Battery Critical) | VCELL ≥ 3.50 V | with the heartbeat only |
+
+- **Hysteresis:** each mode is left only above a higher threshold than the one that started it, so it doesn't flip on every wake. The bands overlap, so every SOC has one mode for each direction:
+
+  | SOC | Battery falling | Battery recovering |
+  |---|---|---|
+  | ≥ 13% | Normal | Normal |
+  | 10–13% | Normal | 15 min |
+  | 8–10% | 15 min | 15 min |
+  | 5–8% | 15 min | 1 h |
+  | < 5% | 1 h | 1 h |
+
+- **Why voltage for the lower modes:** the UVLO cuts the board at VCELL 3.30 V (~2–3% SOC), and the fuel gauge's SOC is least accurate near empty. The 1 h mode also needs VCELL ≥ 3.55 V to leave, so a mode started on voltage doesn't end on the next wake just because SOC still reads above 8%.
+- **Heartbeat Only starts ~0.1 V above the cut-off,** with ~250 mAh left. At ~1.1 mAh/day that's months of daily check-ins.
+- **While charging,** the cell voltage reads high, so the voltage exits are passed as soon as charging starts: Heartbeat Only steps up to the 1 h mode. The SOC exits still need real charge.
+- **Battery Low** (SOC < 15%, see the [low-battery rule](#low-battery-rule)) warns before the first saver mode starts.
+- The mode is kept in flash (`restore_value`), so after a UVLO shutdown the board comes back in the mode it left.
+
+### Next-pulse wait
+In Normal mode, after each pulse the device stays connected for `next_pulse_wait` (20 s) in case another pulse follows. It isn't a meter setting, and it doesn't affect accuracy: each pulse reaches HA within ~5 s either way. It only decides between staying connected and waking again, so it's set at the break-even between the two:
+- one wake (boot, WiFi, API, report) costs ~125 µAh; staying connected costs ~7 µAh/s (~25 mAh/h);
+- so one wake costs about the same as ~18–20 s connected.
+
+Waiting exactly the break-even time after each pulse never costs more than ~2x the best possible choice for any pulse pattern, whatever the meter:
+
+| Meter | Pulse spacing at ~10 gpm peak flow | In Normal mode a flow is... |
+|---|---|---|
+| 0.1 L / pulse | ~0.15 s | one connection |
+| 1 L / pulse | ~1.5 s | one connection |
+| 10 L / pulse or 1 gal / pulse | ~6–15 s | one connection; slow flows (pulses > 20 s apart) are a wake per pulse |
+| 10 gal / pulse | ~60 s | a wake per pulse |
+
+Once the board's currents are measured, set `next_pulse_wait` = (µAh per wake) / (µAh per second connected). A longer wait means fewer reconnects (HA's **Connected** flips less often) but costs more on slow flows.
 
 ### Meter units
 All values are in the meter's own units: `pulse_increment` units per pulse, and **Sync Meter Reading** takes the reading off the meter face. No unit conversion is done.
@@ -81,25 +128,27 @@ All values are in the meter's own units: `pulse_increment` units per pulse, and 
 ### Shared variables (lambdas see them as `ulp_<name>`)
 | Variable | Written by | Meaning |
 |---|---|---|
-| `cfg_wake_every_n`, `cfg_min_interval_s`, `cfg_max_delay_s` | main CPU | Rule thresholds |
+| `cfg_wake_every_n`, `cfg_min_interval_s`, `cfg_max_delay_s` | main CPU (before every sleep, from the power mode) | Rule thresholds. COUNT: *p* ≥ `cfg_wake_every_n` and *age* ≥ `cfg_min_interval_s`; DELAY: *p* ≥ 1 and *age* ≥ `cfg_max_delay_s` (*p* = unreported pulses, *age* = time since the last report, 0 = off). Normal = COUNT 1 / 0; saver = DELAY 15 or 60 min; Heartbeat Only = both off |
 | `magic`, `pulse_total`, `pulse_total_chk` | LP core | Count since the program was loaded, plus a validity check for recovery after a reset |
 | `reported_total`, `mark_report` | main CPU | `pulse_total` at the last report; `mark_report` tells the LP core to restart its age clock |
-| `wake_reason` | LP core (main CPU clears) | Bits: `0x01` count, `0x02` delay |
+| `wake_reason` | LP core (main CPU clears) | Bits: `0x01` count (`Usage`), `0x02` delay (`Batched Usage`) |
 | `hp_awake` | both | Main CPU awake (the LP core won't fire another wake) |
 | `last_level` | LP core (main CPU seeds it at load) | Last confirmed pin level |
 | `ulp_runs` | LP core | Diagnostics |
 
 ### Wake → report → sleep
-1. **`on_boot`:** decode the boot/wake reason. On any boot that isn't a deep-sleep wake, recover the count and load the LP program (see below). Push the thresholds to the LP core and set `hp_awake`.
+1. **`on_boot`:** decode the boot/wake reason. On any boot that isn't a deep-sleep wake, recover the count and load the LP program (see below). Set `hp_awake`. The wake rules are set at sleep, from the power mode.
 2. **`connection_manager`:** wait up to `connect_timeout` (10 s) for HA, with the LED blinking.
    - **Connected:** publish everything, reset the failure count, start the awake window.
    - **Not connected:** sleep immediately. No awake window: the data is safe in LP RAM and flash and goes out on the next wake. So a failed wake costs at most ~11 s awake.
-   - **Backoff:** consecutive failures are counted in LP RAM (`hp_conn_fails`). While they continue, the COUNT rule's minimum interval doubles per failure, up to **Max report delay**. During an outage a sprinkler run causes about one wake per Max report delay, not one a minute. The first successful connect restores normal behaviour.
+   - **Backoff:** consecutive failures are counted in LP RAM (`hp_conn_fails`). While they continue, usage wakes space out: 1, 2, 4, 8, then 16 min after the last attempt (`backoff_s`). During an outage a sprinkler run causes one wake every 16 min, not one per pulse, and HA gets the usage within ~16 min of coming back. In Battery Saver (15 min) the batch period becomes 16 min; the 1 h mode is unchanged. The first successful connect restores normal behaviour.
    - **Improv BLE (WiFi re-provisioning)** is offered only when a person triggered the boot (power-on or reset button) **and** WiFi itself failed. It's never offered on sleep wakes, or when WiFi is up but HA isn't answering. To change WiFi: press reset, then use Improv within 3 minutes. If nothing happens, the device sleeps.
-3. **`keep_awake_timer`:** stays awake for `report_awake_time` (3 s) on usage wakes or `awake_time` (30 s) on heartbeat/power-on wakes, counted from the API connecting. Pulses while awake are published live but don't extend the window.
+3. **`keep_awake_timer`:** stays awake for `report_awake_time` (3 s) on usage wakes or `awake_time` (30 s) on heartbeat/power-on wakes, counted from the API connecting. Pulses while awake are published live.
+   - **Normal mode:** then stays connected until no pulse has arrived for `next_pulse_wait`. It ends early if HA disconnects or a battery-saver mode starts.
    - **Prevent Sleep** holds it awake.
    - Spare solar energy (battery ≥ 4.1V with the panel floating at Voc) also keeps it awake, for up to 15 min.
-4. **`go_to_sleep`:** set `reported_total` and `mark_report`, clear `wake_reason` and `hp_awake`, then deep sleep.
+   - While awake longer than a minute, battery, solar and signal are re-read every minute (the power mode follows) and the total is saved to flash.
+4. **`go_to_sleep`:** read the fuel gauge, update the power mode and set its wake rules in the LP core. Set `reported_total` and `mark_report`, clear `wake_reason` and `hp_awake`, then deep sleep.
    - `on_shutdown` writes the total to flash first.
    - It never sleeps during an OTA: `on_begin` stops the timer, and `on_error` restarts it.
 
@@ -113,11 +162,11 @@ So the count is protected in two layers:
 | Deep sleep | kept | Nothing lost (the normal case) |
 | Restart button, crash, watchdog | kept (LP SRAM survives software resets) | **Nothing lost:** `on_boot` checks `magic` + `pulse_total_chk` and recovers the old `pulse_total` before reloading the program (`esp32_ulp: run_on_boot: false`). Crashes and watchdog resets skip `on_shutdown`, so this recovery is what protects them. |
 | OTA update | kept, but **not trusted** | The new firmware reloads a recompiled LP program, whose variables may sit at different addresses, so the old values can't be relied on. Instead `ota: on_end` and `on_shutdown` save the total to flash right before the reboot. At most the ~1–2 s reboot gap is at risk. If the LP program is unchanged the recovery check still passes, which is harmless: it's the same total. |
-| Power loss (UVLO shutdown, battery swap) | lost | Resumes from the last flash save. At most the usage since the last report is lost: under sustained flow about **Pulses per report** pulses (plus whatever arrived during the Min report interval), otherwise at most **Max report delay** worth. |
+| Power loss (UVLO shutdown, battery swap) | lost | Resumes from the last flash save (every sleep, and every minute while awake). Lost: the usage since the last save, plus any usage while the board is off. The UVLO only cuts in after the device has been in **Heartbeat Only** mode, so there that's the usage since the last heartbeat. |
 
-- **Flash saves:** `on_shutdown` (before every deep sleep, OTA reboot and restart), `ota: on_end`, and **Sync Meter Reading** write the absolute total and call `global_preferences->sync()`.
+- **Flash saves:** `on_shutdown` (before every deep sleep, OTA reboot and restart), every minute while awake (if the total changed), `ota: on_end`, and **Sync Meter Reading** write the absolute total and call `global_preferences->sync()`.
 - So `preferences: flash_write_interval` doesn't matter here. It does work on ESP-IDF: it's part of ESPHome's core ESP32 preferences (NVS), not the Arduino framework. Without the explicit sync, though, a `restore_value` change can sit unsaved for up to the interval.
-- Flash wear: one small NVS record per wake. Even with dozens of wakes a day it's negligible, and NVS spreads writes across the partition.
+- Flash wear: one small NVS record per wake, and one a minute during long flows. Even a few thousand a day is negligible: NVS spreads writes across the partition.
 - Power loss only happens when the battery runs flat (the UVLO) or is removed. The low-battery warning fires well before that.
 
 ### Entities
@@ -125,34 +174,20 @@ So the count is protected in two layers:
 |---|---|
 | Total Water Usage | Meter reading in `meter_unit`. `device_class: water`, `total_increasing`, so it works with the HA Energy dashboard and `utility_meter`. |
 | Sync Meter Reading | Enter the reading from the meter face. It's stored as a pulse count, so 0.1-unit meters don't drift. |
-| Pulses per report / Min report interval / Max report delay / Heartbeat interval | Wake rules (config) |
+| Heartbeat interval | Heartbeat (config; select 1, 2, 3, 4, 6, 8, 12 or 24 h) |
 | Prevent Sleep | Holds the device awake (OTA, settings). Logging switches to `prevent_log_level` while it's on. |
+| Power Mode | Normal / Battery Saver (15 min) / Battery Saver (1 h) / Heartbeat Only. See [Power modes](#power-modes). |
 | Battery Voltage / Level / Charge Rate | MAX17048. Left in its automatic hibernate (~3µA), **not** `max17048.sleep_mode`, so it keeps tracking solar charge while the ESP32 sleeps. |
 | Battery Low / Battery Critical | See the [low-battery rule](#low-battery-rule) |
 | Solar Voltage | ADC on D0 (`solar_adc_pin`; use GPIO2 if the `J_ADC_SEL` cap is on D2). Scale factor 10.09. |
 | Solar Charger State | Derived from the panel voltage. See the [solar charger state table](#solar-charger-state-from-the-adc). |
-| Last Wake Reason, WiFi signal, CPU temperature, IP, BSSID, Connected | Diagnostics |
+| Last Wake Reason (`Usage`, `Batched Usage`, `Heartbeat`, `Power On` ...), WiFi signal, CPU temperature, IP, BSSID, Connected | Diagnostics |
 
 The AHT20 enclosure sensor from the previous board is included, commented out, for the I2C headers. The INA3221 is replaced by the on-board MAX17048 and solar ADC.
 
-### Choosing the thresholds
-Pulse rates at ~40 L/min (~10 gpm) peak household flow:
-
-| Meter | Peak rate | Pulse spacing |
-|---|---|---|
-| 0.1 L / pulse | ~400/min | ~0.15s |
-| 1 L / pulse | ~40/min | ~1.5s |
-| 10 L / pulse or 1 gal / pulse | ~4–10/min | ~6–15s |
-| 10 gal / pulse | ~1/min | ~60s |
-
-- **Pulses per report** sets the report cadence during sustained flow. HA derives flow rate from the total, so its resolution is ±1 pulse per report. With 10 pulses per report, a 7 gpm flow reads as 7 ± 0.7 gpm. Use more pulses for smoother rates and fewer wakes.
-- **Min report interval** stops fine meters from waking constantly. At 0.1 L/pulse a sprinkler run produces 10 pulses every ~2 s; with 1 min it reports once a minute carrying ~300 pulses. It also caps the worst case at ~60 usage wakes an hour.
-- **Max report delay** bounds how stale HA can be when usage is slow. It's also the worst-case age of the data lost on a power cut (with Pulses per report bounding the amount).
-- Each usage wake costs ~100–150µAh: 1 h of sprinklers ≈ 5 mAh, and an hourly trickle ≈ 3 mAh/day.
-
 ## Home Assistant setup
 ### Flow rate
-A Derivative helper on **Total Water Usage** gives the flow rate. Settings → Helpers → Derivative: time unit *minutes*, time window ~5 min. During sustained flow the COUNT rule feeds it a report every ~1–2 min. Trickle flow arrives in DELAY-sized (hourly) steps, so read it as an hourly average.
+A Derivative helper on **Total Water Usage** gives the flow rate. Settings → Helpers → Derivative: time unit *minutes*, time window ~2 min. In Normal mode every pulse arrives as it happens, so the gauge follows the flow live. In a battery-saver mode usage arrives in batches, so read the rate as an average over the batch period.
 
 ### Leak / flood detection (in HA, not on the device)
 The device only knows pulse timing. HA knows the schedule (sprinklers, pool fill), who's home, and the history, so this logic lives in HA. Useful patterns:
@@ -178,7 +213,7 @@ automation:
         data:
           message: "Water has been running above 3 gpm for 20 minutes."
 ```
-HA only sees what the device reports, so detection latency is the report cadence: ~1–2 min during sustained flow, up to **Max report delay** for slow flow.
+HA only sees what the device reports, so detection latency is the report cadence: a few seconds in Normal mode, up to the batch period (15 min / 1 h) in a battery-saver mode, and up to a heartbeat interval in Heartbeat Only.
 
 ### Other
 - `utility_meter` on Total Water Usage for daily/monthly usage.
@@ -188,6 +223,7 @@ HA only sees what the device reports, so detection latency is the report cadence
 The hardware UVLO cuts 3V3 at VBAT 3.30V (~2–3% SOC). The MAX17048 `ALRT` pin is not used (see SPEC.md, Fuel gauge).
 - **Battery low:** `SOC` < 15% **or** resting `VCELL` < 3.55V. That leaves ~10% of pack capacity (over 1Ah on a 4P pack, weeks of runtime) above the UVLO, so the warning always goes out.
 - **Battery critical:** `VCELL` < 3.40V.
+- Below these, the [power modes](#power-modes) cut reporting back step by step: batched every 15 min at SOC < 10%, hourly at < 5%, heartbeat only at VCELL < 3.40 V.
 - After a UVLO shutdown the board restarts on its own at ~3.47V once solar recovers (a power-on boot, so the total resumes from the last flash save).
 - Keep the ESP32 brown-out detector at its default (~2.7V) so it doesn't trip before the UVLO. Near the cut-off the 3V3 rail sags to ~3.0–3.1V; see SPEC.md, Hardware UVLO.
 
@@ -225,9 +261,10 @@ Estimates for the XIAO ESP32-C6; measure on the real board.
 | Wake, count, back to sleep, **no WiFi** (~0.5s at ~25mA) | ~3–5 µAh |
 | Staying awake, no WiFi (~20mA) | ~330 µAh/min |
 | WiFi connect + publish (~3–6s at ~80–100mA) | ~100–150 µAh |
+| Staying connected to HA (Normal mode during a flow, WiFi power save on) | ~25 mAh/h (~7 µAh/s) |
 | LP-core pulse count (C6) | a few nAh per pulse |
 
-Typical day: a heartbeat plus ~10 usage wakes ≈ 11 × ~125µAh ≈ 1.4 mAh/day, plus ~5 mAh per hour of sprinkler-type flow and the ~1.0 mAh/day floor. The LP core's 30 s timer runs add only µAh/day.
+Typical day in Normal mode (10 flushes, 2 showers, 1 h of sprinklers): ~40 mAh, against ~1.1 mAh/day (board floor plus heartbeat) with no use. The LP core's 30 s timer runs add only µAh/day. See [When it reports](#when-it-reports) for more examples.
 
 ## Other boards
 ### QT Py ESP32-S3 (ULP RISC-V)
@@ -247,7 +284,7 @@ Typical day: a heartbeat plus ~10 usage wakes ≈ 11 × ~125µAh ≈ 1.4 mAh/day
 - **Level wake, edge counting:** the RTC IO wake is level-only (low or high, not an edge). The program uses the same trick as the C6: each run waits 2 ms, reads D1, arms the wake for the *opposite* level (in `RTC_GPIO_PIN17_REG`: ESP-IDF has no ULP-side helper for it) and clears the latched wake with `ulp_riscv_gpio_wakeup_clear()`. A parked magnet causes no repeated runs. If an arming is ever lost, the next 30 s timer run restores it.
 - **Debounce and rate:** the same 50 ms minimum between pulses as the C6, so 20 pulses/s max.
 - **Cost:** a few nAh per pulse, as on the C6. This replaces the earlier 20 ms polling design, which was estimated at +10–20 µA (≈0.25–0.5 mAh/day).
-- **Time base:** the RTC timer (48-bit, keeps counting in deep sleep). The main CPU pushes the calibrated slow-clock rate to `cfg_slow_clk_hz` on every boot. The QT Py has no 32 kHz crystal, so it's the ~136 kHz RC oscillator, which drifts a few % with temperature: Min report interval / Max report delay are approximate, as on the C6.
+- **Time base:** the RTC timer (48-bit, keeps counting in deep sleep). The main CPU pushes the calibrated slow-clock rate to `cfg_slow_clk_hz` on every boot. The QT Py has no 32 kHz crystal, so it's the ~136 kHz RC oscillator, which drifts a few % with temperature: the battery-saver batch periods are approximate, as on the C6.
 - **RTC IO in deep sleep:** `keep_rtc_periph_on()` keeps the RTC peripheral domain powered, so the ULP can still read D1. It's called on every boot because the setting doesn't survive a wake.
 - **ULP crash:** if the ULP program traps, the main CPU wakes with `ESP_SLEEP_WAKEUP_COCPU_TRAP_TRIG` (Last Wake Reason `ULP Crash`), recovers the count from RTC slow memory and reloads the program, the same as after a reset.
 - **Toolchain:** the first build downloads the ULP RISC-V compiler (~290 MB).
@@ -273,8 +310,8 @@ Typical day: a heartbeat plus ~10 usage wakes ≈ 11 × ~125µAh ≈ 1.4 mAh/day
   - `id(pulse_ulp).load_and_run()` works with `run_on_boot: false`;
   - `ulp_lp_core_gpio_wakeup_enable()` accepts `GPIO_INTR_LOW_LEVEL` / `GPIO_INTR_HIGH_LEVEL` in ESPHome's ESP-IDF version.
 - [ ] Wake reasons show:
-  - `Pulse Count` after N pulses (not sooner than Min report interval);
-  - `Pending Usage` within Max report delay of a single pulse;
+  - `Usage` on every pulse in Normal mode;
+  - `Batched Usage` in a battery-saver mode: a pulse within 15 min of a report goes out 15 min after that report. To test, raise the thresholds in `next_power_mode()` for a build (e.g. 10% → 90%);
   - `Heartbeat` at the anchor-aligned slots.
 
   Pulses keep counting while the device is awake.
@@ -283,7 +320,9 @@ Typical day: a heartbeat plus ~10 usage wakes ≈ 11 × ~125µAh ≈ 1.4 mAh/day
 - [ ] A parked magnet (reed held closed) causes no repeated wakes. Check that `ulp_runs` increases by about 2 per pulse.
 - [ ] The `deep_sleep` component leaves the ULP wake source enabled (it's enabled by `esp32_ulp`, `wakeup_from_sleep: true`).
 - [ ] RF switch: GPIO3 low powers it, and GPIO14 selects the antenna (ON = external, as in the previous config).
-- [ ] Do 15+ short usage wakes in a row (tap 10 pulses, wait a minute, repeat). The device must **not** enter safe mode, and the Last Wake Reason should never show safe mode.
+- [ ] Normal mode: a steady flow (pulses < 20 s apart) is one wake. The device stays connected, Total Water Usage updates on every pulse, and it sleeps ~20 s after the last pulse. Pulses 30 s apart give one wake per pulse. Measure the connected current and the charge per wake, and set `next_pulse_wait` from them (see [Next-pulse wait](#next-pulse-wait)).
+- [ ] Power modes: **Power Mode** follows the thresholds both ways with the hysteresis, a change is logged, and the mode survives a power cycle.
+- [ ] Do 15+ short usage wakes in a row (tap a pulse, wait 30 s, repeat). The device must **not** enter safe mode, and the Last Wake Reason should never show safe mode.
 - [ ] Connection failures:
   - With HA stopped, a usage wake sleeps ~10 s after boot and the log counts the failures. During a long flow, wakes space out (backoff).
   - With the access point off, pressing reset opens Improv BLE for 3 min; a sleep wake doesn't.
@@ -293,7 +332,7 @@ Typical day: a heartbeat plus ~10 usage wakes ≈ 11 × ~125µAh ≈ 1.4 mAh/day
   - `esphome compile` builds `ulp_s3/pulse_counter.c` (`ulp_riscv_gpio_get_level`, `ulp_riscv_gpio_wakeup_clear`, `ulp_riscv_delay_us`, the `RTC_GPIO_PIN0_*` and `RTC_CNTL_TIME*` registers) and `ulp_riscv_helpers.h` (`esp_clk_slowclk_cal_get`);
   - with no pulses, `ulp_runs` increases ~2/min (30 s timer) while asleep and awake. If it doesn't increase at all, the timer and pin wake don't work together: report it;
   - each pulse adds ~2 to `ulp_runs` (close + open), also in deep sleep. A parked magnet adds no runs;
-  - `ulp_cfg_slow_clk_hz` reads ~136000, and a single pulse reports as `Pending Usage` close to Max report delay later;
+  - `ulp_cfg_slow_clk_hz` reads ~136000, and in Battery Saver (15 min) a pulse soon after a report goes out as `Batched Usage` close to 15 min after that report;
   - every pulse is counted at the meter's fastest flow (no misses, no doubles);
   - the RTC domain stays on in deep sleep (pulses are counted while asleep);
   - the NeoPixel is dark and GPIO38 off during deep sleep;

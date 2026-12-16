@@ -150,7 +150,7 @@ The front end isn't tied to one panel. Any panel inside this envelope works afte
 - **MAX17048G+T10** (`C2682616`, TDFN-8 2x2), I2C 0x36. Datasheet pinout: 1 CTG, 2 CELL, 3 VDD, 4 GND, 5 ALRT, 6 QSTRT, 7 SCL, 8 SDA, EP = GND.
 - CELL and VDD connect to VBAT, with 100nF decoupling. CTG and QSTRT go to GND. ALRT is left unconnected, by decision:
   - Default alert is `CONFIG.ATHD` = 4% SOC (settable 1–32%); `VALRT` defaults to disabled. The UVLO cuts the 3V3 rail at VBAT 3.30V, roughly 2–3% SOC on a typical 18650 curve. So the default 4% alert would fire only just before the ESP32 goes off, too late to be useful.
-  - A wake pin buys nothing anyway: the firmware reads `VCELL`/`SOC` on every report wake (heartbeat, pulse count or pending usage), so it sees a falling battery within one report interval.
+  - A wake pin buys nothing anyway: the firmware reads `VCELL`/`SOC` on every report wake (heartbeat or usage), so it sees a falling battery within one report interval.
   - D3 (the only spare pin that's always free) is GPIO21 on the XIAO C6. That isn't an LP GPIO (LP is GPIO0–7), so it can't wake the C6 from deep sleep.
   - Low battery is handled in firmware instead (warn at `SOC` < 15% or `VCELL` < 3.55V): see [ESPHome.md](ESPHome-configs/ESPHome.md#low-battery-rule).
 

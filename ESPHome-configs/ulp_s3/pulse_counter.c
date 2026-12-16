@@ -21,8 +21,9 @@
  * The program also runs every esp32_ulp wakeup_period (ULP timer, 30 s), so time-based
  * rules work with no pulse arriving, and a missed arming is repaired within 30 s. With
  * p = unreported pulses and age = time since the last report, it wakes the main CPU when:
- *   COUNT: p >= cfg_wake_every_n  and  age >= cfg_min_interval_s   (sustained flow)
- *   DELAY: p >= 1                 and  age >= cfg_max_delay_s      (trickle flow)
+ *   COUNT: p >= cfg_wake_every_n  and  age >= cfg_min_interval_s   (Normal mode: every pulse)
+ *   DELAY: p >= 1                 and  age >= cfg_max_delay_s      (battery saver: batched)
+ * The main CPU sets the thresholds before every sleep, from its power mode (ESPHome.md).
  * Either threshold set to 0 disables that rule.
  *
  * Time base: the RTC timer (48-bit, RTC slow clock, keeps counting in deep sleep). The
@@ -64,9 +65,9 @@
 #define WAKE_DELAY      0x02u
 
 /* ---- Configuration, written by the main CPU on every boot ---- */
-uint32_t cfg_wake_every_n = 10;       /* COUNT: pulses per report (0 = off) */
-uint32_t cfg_min_interval_s = 60;     /* COUNT: no count report sooner than this after the last */
-uint32_t cfg_max_delay_s = 3600;      /* DELAY: unreported usage is reported within this (0 = off) */
+uint32_t cfg_wake_every_n = 1;        /* COUNT: wake at this many unreported pulses (0 = off) */
+uint32_t cfg_min_interval_s = 0;      /* COUNT: not sooner than this after the last report */
+uint32_t cfg_max_delay_s = 0;         /* DELAY: unreported usage is reported within this (0 = off) */
 uint32_t cfg_slow_clk_hz = 136000;    /* RTC timer rate; the main CPU pushes the calibrated value */
 
 /* ---- Shared state ---- */

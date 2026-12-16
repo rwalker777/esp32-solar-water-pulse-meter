@@ -24,7 +24,7 @@ The carrier is wired by XIAO D-pin position, so any XIAO / QT Py footprint ESP32
 | Board | Config | Pulse counting |
 |---|---|---|
 | Seeed XIAO ESP32-C6 | `xiao-esp32c6.yaml` | LP core, woken by each pin transition |
-| Adafruit QT Py ESP32-S3 | `qtpy-esp32s3.yaml` | ULP RISC-V, polling every 20 ms. Move the `J_ADC_SEL` cap to ADC–D2 |
+| Adafruit QT Py ESP32-S3 | `qtpy-esp32s3.yaml` | ULP RISC-V, woken by each pin transition. Move the `J_ADC_SEL` cap to ADC–D2 |
 
 Other boards are covered in the [board compatibility table](SPEC.md#board-compatibility) and in [ESPHome.md](ESPHome-configs/ESPHome.md#other-boards).
 

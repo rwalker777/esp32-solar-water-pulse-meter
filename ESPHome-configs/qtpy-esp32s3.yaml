@@ -1,8 +1,9 @@
 # Solar water-meter pulse counter: Adafruit QT Py ESP32-S3 on the carrier board.
 # See ESPHome.md (same folder) for how it works, tuning and the Home Assistant side.
 # Same behaviour and HA entities as xiao-esp32c6.yaml; the differences are:
-#   - the ULP RISC-V (ulp_s3/pulse_counter.c) POLLS D1 every ulp_poll_ms (it can't be
-#     woken by a pin like the C6 LP core), costing an estimated +10-20 uA (measure);
+#   - the ULP RISC-V (ulp_s3/pulse_counter.c) is started by each D1 change like the C6 LP
+#     core, but esp32_ulp only sets up its timer on S3, so on_boot enables the pin wake
+#     itself (ulp_pin_wake_start);
 #   - pins: D1 = GPIO17, I2C = GPIO7 / GPIO6, solar ADC on D2 = GPIO9. Move the
 #     J_ADC_SEL cap to ADC-D2: the QT Py's D0 (GPIO18) is ADC2, unusable with WiFi;
 #   - status LED is the on-board NeoPixel (GPIO39, powered from GPIO38);
@@ -15,7 +16,7 @@
 #   - DELAY: any unreported pulse older than "Max report delay" -> trickle flow,
 #   - HEARTBEAT: every "Heartbeat interval" (1-24 h), aligned to heartbeat_anchor.
 # Leak / flood detection is done in Home Assistant (see ESPHome.md).
-# Pulse debounce: 2 equal ULP samples (see ulp_poll_ms and ESPHome.md).
+# Pulse debounce: 50 ms minimum between pulses (20 pulses/s max), as on the C6.
 # Usage wakes report and go straight back to sleep; heartbeat and power-on wakes stay
 # up for awake_time. A queued OTA can start on any wake (see ESPHome.md).
 # Requires ESPHome >= 2026.8.0 (min_version): deep sleep counts as a good boot, so short
@@ -45,10 +46,6 @@ substitutions:
   awake_time: 30000              # ms awake AFTER the API connects, heartbeat / power-on wakes
   report_awake_time: 3000        # ms awake AFTER the API connects, usage wakes (count / delay)
   solar_adc_pin: GPIO9           # D2 (ADC1_CH8): J_ADC_SEL cap must be on ADC-D2
-  ulp_poll_ms: "20"              # ULP sampling period. Debounce needs 2 equal samples, so each
-                                 # half of a pulse must last >= 2 polls: max ~1000/(4 x poll)
-                                 # pulses/s (12/s at 20 ms). 50 is fine for 1 gal or 10 L meters
-                                 # and roughly halves the polling cost.
   log_level: WARN
   prevent_log_level: DEBUG
 
@@ -83,12 +80,14 @@ esphome:
               }
               id(pulse_base) = id(saved_total);   // the reloaded ULP counter starts at 0
               id(pulse_ulp).load_and_run();
-              ulp_last_level = rtc_gpio_get_level(PULSE_GPIO);   // no false pulse at load
+              int level = rtc_gpio_get_level(PULSE_GPIO);
+              ulp_last_level = level;              // no false pulse at load
+              ulp_pin_wake_start(level);           // D1 changes start the ULP (not just its timer)
               global_preferences->sync();
             }
 
             ulp_hp_awake = 1;                    // no further ULP wakes while awake
-            ulp_cfg_poll_ms = ${ulp_poll_ms};          // the ULP's clock: must match wakeup_period
+            ulp_cfg_slow_clk_hz = slow_clk_hz();  // the ULP's clock: calibrated RTC slow clock
             ulp_cfg_wake_every_n = (uint32_t) id(pulses_per_report_num).state;
             ulp_cfg_min_interval_s = (uint32_t) id(min_report_interval_num).state * 60;
             ulp_cfg_max_delay_s = (uint32_t) id(max_report_delay_num).state * 60;
@@ -186,7 +185,8 @@ esp32_ulp:
   id: pulse_ulp
   sources:
     - ulp_s3/pulse_counter.c      # ULP RISC-V; first build downloads its toolchain (~290 MB)
-  wakeup_period: ${ulp_poll_ms}ms # ULP timer: samples D1 and checks the COUNT / DELAY rules
+  wakeup_period: 30s              # ULP timer: re-checks the DELAY / COUNT rules with no pulse
+                                  # (D1 changes start the ULP too: see ulp_pin_wake_start)
   run_on_boot: false              # on_boot recovers the old count first, then loads it
 
 deep_sleep:

@@ -7,9 +7,9 @@ This is the firmware for the solar water-meter carrier board. For the hardware, 
 | `xiao-esp32c6.yaml` | ESPHome config for the Seeed XIAO ESP32-C6 |
 | `ulp/pulse_counter.c` | C6 LP-core program that counts pulses and decides when to wake the main CPU |
 | `qtpy-esp32s3.yaml` | ESPHome config for the Adafruit QT Py ESP32-S3 (see [QT Py ESP32-S3](#qt-py-esp32-s3-ulp-risc-v)) |
-| `ulp_s3/pulse_counter.c` | S3 ULP RISC-V program: same rules, polls D1 on a timer |
+| `ulp_s3/pulse_counter.c` | S3 ULP RISC-V program: same rules, started by each D1 transition like the C6 |
 | `ulp_helpers.h` | C6 main-CPU helpers: D1 pin setup and LP-IO wake arming, LP-RAM count recovery, boot/wake reason, sleep-time calculation |
-| `ulp_riscv_helpers.h` | S3 main-CPU helpers: the same, plus keeping the RTC IO domain on in deep sleep and ULP-crash detection |
+| `ulp_riscv_helpers.h` | S3 main-CPU helpers: the same, plus enabling the ULP's pin wake, keeping the RTC IO domain on in deep sleep and ULP-crash detection |
 | `secrets.yaml.example` | Copy to `secrets.yaml` (git-ignored) and fill in |
 
 Build: `esphome run xiao-esp32c6.yaml` (or `qtpy-esp32s3.yaml`). It needs **ESPHome ≥ 2026.8.0** and the default ESP-IDF native toolchain (`esp32_ulp` does not support PlatformIO).
@@ -235,23 +235,24 @@ Typical day: a heartbeat plus ~10 usage wakes ≈ 11 × ~125µAh ≈ 1.4 mAh/day
 
 | | XIAO ESP32-C6 | QT Py ESP32-S3 |
 |---|---|---|
-| Coprocessor | LP core, woken by each D1 transition + 30 s LP timer | ULP RISC-V, run every `ulp_poll_ms` (20 ms) by the ULP timer |
+| Coprocessor | LP core, woken by each D1 transition + 30 s LP timer | ULP RISC-V, started by each D1 transition + 30 s ULP timer |
 | D1 (pulse) | GPIO1 = `LP_GPIO1` | GPIO17 = `RTC_GPIO17` |
 | Solar ADC | D0 = GPIO0 (default cap position) | **D2 = GPIO9: move the `J_ADC_SEL` cap to ADC–D2.** D0 is GPIO18, ADC2, which doesn't work with WiFi on |
 | I2C (D4 / D5) | GPIO22 / GPIO23 | GPIO7 / GPIO6 |
 | Status LED | GPIO15 LED | NeoPixel on GPIO39, powered by GPIO38 (off in deep sleep). Blue = pulse, yellow = connecting, cyan = Improv BLE, magenta = OTA |
 | Antenna | RF switch (GPIO3 / GPIO14) | none |
-| Debounce | 50 ms minimum between pulses | 2 consecutive equal samples (stable 20–40 ms) |
-| Max pulse rate | 20 /s | ~1000 / (4 × `ulp_poll_ms`) at 50 % duty: 12 /s at 20 ms |
+| Time base | LP timer | RTC timer, at the calibrated RTC slow-clock rate (`cfg_slow_clk_hz`) |
 
-- **Why polling:** the S3 ULP RISC-V can't be started by a pin change (ESPHome's `esp32_ulp` only offers the timer on S2/S3), so it samples D1 every `ulp_poll_ms`. Each run is a few µs of work plus the ULP start-up.
-- **Cost:** estimated +10–20 µA (≈0.25–0.5 mAh/day) on top of the board floor, from the datasheet's ULP sensor-monitored figure. It doesn't depend on flow. **Measure it.** `ulp_poll_ms: "50"` roughly halves it and still handles meters up to ~5 pulses/s (any 1 gal or 10 L meter).
-- **Time base:** the ULP counts its own runs (`tick × cfg_poll_ms`). The ULP timer runs from the RC oscillator and each period also includes the program's run time, so Min report interval / Max report delay are approximate (a few %). `cfg_poll_ms` is pushed on every boot and must match `wakeup_period`; both come from `ulp_poll_ms`.
+- **Pin wake, set up by hand:** the S2/S3 ULP RISC-V can be started by an RTC IO pin (`RTC_CNTL_ULP_CP_GPIO_WAKEUP_ENA`), but ESPHome's `esp32_ulp` only sets up the ULP timer on S2/S3. So after `load_and_run()`, `on_boot` calls `ulp_pin_wake_start()`, which arms D1 and sets that bit next to the timer's. The timer (`wakeup_period: 30s`) keeps running alongside, for the time-based rules.
+- **Level wake, edge counting:** the RTC IO wake is level-only (low or high, not an edge). The program uses the same trick as the C6: each run waits 2 ms, reads D1, arms the wake for the *opposite* level (in `RTC_GPIO_PIN17_REG`: ESP-IDF has no ULP-side helper for it) and clears the latched wake with `ulp_riscv_gpio_wakeup_clear()`. A parked magnet causes no repeated runs. If an arming is ever lost, the next 30 s timer run restores it.
+- **Debounce and rate:** the same 50 ms minimum between pulses as the C6, so 20 pulses/s max.
+- **Cost:** a few nAh per pulse, as on the C6. This replaces the earlier 20 ms polling design, which was estimated at +10–20 µA (≈0.25–0.5 mAh/day).
+- **Time base:** the RTC timer (48-bit, keeps counting in deep sleep). The main CPU pushes the calibrated slow-clock rate to `cfg_slow_clk_hz` on every boot. The QT Py has no 32 kHz crystal, so it's the ~136 kHz RC oscillator, which drifts a few % with temperature: Min report interval / Max report delay are approximate, as on the C6.
 - **RTC IO in deep sleep:** `keep_rtc_periph_on()` keeps the RTC peripheral domain powered, so the ULP can still read D1. It's called on every boot because the setting doesn't survive a wake.
 - **ULP crash:** if the ULP program traps, the main CPU wakes with `ESP_SLEEP_WAKEUP_COCPU_TRAP_TRIG` (Last Wake Reason `ULP Crash`), recovers the count from RTC slow memory and reloads the program, the same as after a reset.
 - **Toolchain:** the first build downloads the ULP RISC-V compiler (~290 MB).
 - Board: `adafruit_qtpy_esp32s3_nopsram` (8 MB flash, no PSRAM). For the 4 MB + 2 MB PSRAM version use `adafruit_qtpy_esp32s3_n4r2`.
-- **QT Py ESP32-S2:** same approach. Copy `qtpy-esp32s3.yaml`, set the S2 board, variant and pins from the SPEC.md board table, and change `PULSE_PIN` in `ulp_s3/pulse_counter.c` and `PULSE_GPIO` in `ulp_riscv_helpers.h`.
+- **QT Py ESP32-S2:** same approach. Copy `qtpy-esp32s3.yaml`, set the S2 board, variant and pins from the SPEC.md board table, and change `PULSE_PIN` in `ulp_s3/pulse_counter.c` and `PULSE_GPIO` in `ulp_riscv_helpers.h`. The pin-wake and RTC-timer register names were checked against the S3 headers only: confirm they compile for the S2 (its RC slow clock is ~90 kHz; `cfg_slow_clk_hz` is calibrated either way).
 
 ### C3 and original ESP32 (no supported coprocessor): wake per pulse
 - **Rule 1: never connect WiFi on a pulse wake.** WiFi costs ~30x a pulse wake. Report on a timer wake (e.g. every 15–60 min), or after flow stops.
@@ -289,10 +290,12 @@ Typical day: a heartbeat plus ~10 usage wakes ≈ 11 × ~125µAh ≈ 1.4 mAh/day
 - [ ] OTA during a long flow: the total after the update equals the total before plus the pulses during the upload.
 - [ ] Measure the deep-sleep current (target: ~41µA board total, including the ~6µA temperature guard).
 - [ ] **QT Py S3 only:**
-  - `esphome compile` builds `ulp_s3/pulse_counter.c` (`ulp_riscv_gpio_get_level`, `ulp_riscv_wakeup_main_processor`), and `wakeup_period` accepts `20ms`;
-  - `ulp_runs` increases ~50/s (at 20 ms) while asleep and awake;
+  - `esphome compile` builds `ulp_s3/pulse_counter.c` (`ulp_riscv_gpio_get_level`, `ulp_riscv_gpio_wakeup_clear`, `ulp_riscv_delay_us`, the `RTC_GPIO_PIN0_*` and `RTC_CNTL_TIME*` registers) and `ulp_riscv_helpers.h` (`esp_clk_slowclk_cal_get`);
+  - with no pulses, `ulp_runs` increases ~2/min (30 s timer) while asleep and awake. If it doesn't increase at all, the timer and pin wake don't work together: report it;
+  - each pulse adds ~2 to `ulp_runs` (close + open), also in deep sleep. A parked magnet adds no runs;
+  - `ulp_cfg_slow_clk_hz` reads ~136000, and a single pulse reports as `Pending Usage` close to Max report delay later;
   - every pulse is counted at the meter's fastest flow (no misses, no doubles);
   - the RTC domain stays on in deep sleep (pulses are counted while asleep);
   - the NeoPixel is dark and GPIO38 off during deep sleep;
-  - measure the polling cost: deep-sleep current with `ulp_poll_ms` 20 vs 50;
+  - deep-sleep current matches the C6 (no polling cost);
   - Restart after a few pulses shows `Recovered N pulses from ULP RAM`.

@@ -7,6 +7,8 @@
 #include "driver/rtc_io.h"
 #include "esp_sleep.h"
 #include "esp_system.h"
+#include "esp_private/esp_clk.h"
+#include "soc/rtc_cntl_reg.h"
 #include "soc/soc_caps.h"
 
 namespace water_meter {
@@ -46,6 +48,25 @@ inline int pulse_pin_init() {
   rtc_gpio_pullup_dis(PULSE_GPIO);
   rtc_gpio_pulldown_dis(PULSE_GPIO);
   return rtc_gpio_get_level(PULSE_GPIO);
+}
+
+// Let D1 start the ULP, as well as the ULP timer that esp32_ulp set up. esp32_ulp only
+// offers the timer on S2/S3; the hardware also has an RTC IO wake source for the ULP,
+// enabled by its own bit next to the timer's (RTC_CNTL_ULP_CP_TIMER_REG). The wake is
+// level-only: arm it for the opposite of the current level, the same as the ULP program
+// does on every run. Call it once, right after load_and_run() and seeding ulp_last_level;
+// after that the ULP owns the arming.
+inline void ulp_pin_wake_start(int level) {
+  rtc_gpio_wakeup_enable(PULSE_GPIO, level ? GPIO_INTR_LOW_LEVEL : GPIO_INTR_HIGH_LEVEL);
+  SET_PERI_REG_MASK(RTC_CNTL_ULP_CP_TIMER_REG, RTC_CNTL_ULP_CP_GPIO_WAKEUP_CLR);
+  SET_PERI_REG_MASK(RTC_CNTL_ULP_CP_TIMER_REG, RTC_CNTL_ULP_CP_GPIO_WAKEUP_ENA);
+}
+
+// Calibrated RTC slow-clock rate in Hz: the ULP's clock (cfg_slow_clk_hz). The calibration
+// value is the slow-clock period in microseconds, Q13.19 fixed point.
+inline uint32_t slow_clk_hz() {
+  uint32_t cal = esp_clk_slowclk_cal_get();
+  return cal ? (uint32_t) ((1000000ULL << 19) / cal) : 136000;
 }
 
 // Keep the RTC peripheral power domain (RTC IO) on in deep sleep, so the ULP can still read

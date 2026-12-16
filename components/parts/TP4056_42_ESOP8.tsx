@@ -45,6 +45,13 @@ export const TP4056_42_ESOP8 = (props: ChipProps<typeof pinLabels>) => {
 <smtpad portHints={["pin7"]} pcbX="-0.635mm" pcbY="2.9083mm" width="0.5999988mm" height="1.1999976mm" shape="rect" />
 <smtpad portHints={["pin8"]} pcbX="-1.905mm" pcbY="2.9083mm" width="0.5999988mm" height="1.1999976mm" shape="rect" />
 <smtpad portHints={["pin9"]} pcbX="0mm" pcbY="-0mm" width="3.2999934mm" height="2.3999952mm" shape="rect" />
+{/* EP thermal vias: 3x2 grid of 0.3/0.6mm holes to the bottom GND pour (~1W at 1A charge).
+    Pads stay inside the EP (+-1.3 x +-0.8 vs +-1.65 x +-1.2). Mask-covered so the bottom side is
+    tented, which limits solder wicking; the top side sits inside the EP's own mask opening. */}
+{[-1, 0, 1].flatMap((x) => [0.5, -0.5].map((y) => (
+  <platedhole key={`ep${x}_${y}`} portHints={["pin9"]} shape="circle" holeDiameter="0.3mm"
+    outerDiameter="0.6mm" pcbX={`${x}mm`} pcbY={`${y}mm`} coveredWithSolderMask />
+)))}
 <silkscreenpath route={[{"x":-2.549906000000007,"y":2.0500339999999966},{"x":2.5501600000000053,"y":2.0500339999999966}]} />
 <silkscreenpath route={[{"x":2.549905999999993,"y":2.0500339999999966},{"x":2.549905999999993,"y":-2.050034000000011}]} />
 <silkscreenpath route={[{"x":2.549905999999993,"y":-2.050034000000011},{"x":-2.5501600000000053,"y":-2.050034000000011}]} />

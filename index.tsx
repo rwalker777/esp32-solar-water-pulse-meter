@@ -10,6 +10,8 @@ import { BatteryTemp } from "./components/BatteryTemp"
  *   0.6-0.8mm -> 500mA USB-C charger path (VBUS, TP4056 BAT)
  *   0.5mm  -> 3V3 rail (ESP32-C6 Wi-Fi bursts ~350mA)
  *   default (0.15mm) for signals
+ * Vias: 0.3mm drill / 0.6mm pad (JLCPCB standard, no small-via surcharge; the tscircuit
+ * default 0.2/0.3mm is JLC's minimum annular ring and costs extra).
  */
 export default () => (
   <board
@@ -21,6 +23,8 @@ export default () => (
     ]}
     autorouter="auto"
     routeRemaining
+    minViaHoleDiameter="0.3mm"
+    minViaPadDiameter="0.6mm"
   >
     <net name="VSOLAR" isPowerNet nominalTraceWidth="1mm" />
     <net name="SOLAR_IN" isPowerNet nominalTraceWidth="1mm" />
@@ -30,7 +34,10 @@ export default () => (
     <net name="VBAT" isPowerNet nominalTraceWidth="1mm" />
     <net name="BATT_NEG" isPowerNet nominalTraceWidth="1mm" />
     <net name="VBUS" isPowerNet nominalTraceWidth="0.6mm" />
-    <net name="GND" isGroundNet nominalTraceWidth="1mm" />
+    {/* GND return current flows in the top + bottom pours; autorouted GND traces only tie pads in.
+        0.5mm (not 1mm) keeps the router from forcing fat GND traces through the 2mm-pitch
+        temperature-guard passives (at 1mm it shorted TH_COLD to GND there). */}
+    <net name="GND" isGroundNet nominalTraceWidth="0.5mm" />
     <net name="VCC_3V3" isPowerNet nominalTraceWidth="0.5mm" />
 
     <MpptCharger />

@@ -9,12 +9,14 @@ import { A_1N4148WS } from "./parts/A_1N4148WS"
  *   left  column: D0/GPIO0, D1/GPIO1, D2/GPIO2, D3/GPIO21, D4/GPIO22(SDA), D5/GPIO23(SCL), D6/GPIO16
  *   right column: 5V, GND, 3V3, D10/GPIO18, D9/GPIO20, D8/GPIO19, D7/GPIO17
  * The XIAO is mounted with its USB-C facing the bottom board edge (y-), i.e. rotated
- * 180 degrees, so its "left" column (J_XIAO_L) lands at x = +8.89 and its "right"
- * column (J_XIAO_R) at x = -8.89. Pin 1 of both headers is at the USB end.
+ * 180 degrees, so its "left" column (J_XIAO_L) lands at x = +7.62 and its "right"
+ * column (J_XIAO_R) at x = -7.62. Pin 1 of both headers is at the USB end.
+ * Row spacing is 15.24mm (0.6"), per Seeed's XIAO-ESP32-C6-DIP footprint (holes at +-7.62mm).
+ * 17.78mm is the module's outer width, not its pin spacing.
  * Powered only through 3V3; 5V and the bottom BAT pads are left unconnected.
  */
-const XIAO_X = 8.89 // 17.78mm row spacing / 2
-const XIAO_Y = -15.5 // header centre
+const XIAO_X = 7.62 // 15.24mm row spacing / 2
+const XIAO_Y = -18 // header centre
 
 /** Silkscreen pin labels for a vertical 2.54mm header, pin 1 at y0, increasing +Y. */
 const PinLabels = (props: {
@@ -38,8 +40,8 @@ export const ESP32AndSensors = () => (
       pinCount={7}
       pitch="2.54mm"
       gender="female"
-      pcbX={8.89}
-      pcbY={-18}
+      pcbX={XIAO_X}
+      pcbY={XIAO_Y}
       pcbRotation={90}
       pinLabels={{
         pin1: "GPIO0_D0",
@@ -65,8 +67,8 @@ export const ESP32AndSensors = () => (
       pinCount={7}
       pitch="2.54mm"
       gender="female"
-      pcbX={-8.89}
-      pcbY={-18}
+      pcbX={-XIAO_X}
+      pcbY={XIAO_Y}
       pcbRotation={90}
       pinLabels={{
         pin1: "V5_NC",
@@ -212,6 +214,16 @@ export const ESP32AndSensors = () => (
         pin4: "net.I2C_SDA",
       }}
     />
+
+    {/* Router hint: with 0.6mm vias the autorouter dropped an SCL via 0.04mm from J_I2C_2's 3V3 pad
+        (29.09, -8.61). This bottom-layer keepout (clear of the pad edge at x=28.75) pushes that via
+        clear. A hand-routed SCL link here made the autorouter's fallback fail on an unrelated fixed
+        route, so SCL stays autorouted. */}
+    <keepout shape="circle" radius="0.5mm" layers={["bottom"]} pcbX={29.3} pcbY={-8.6} />
+    {/* Router hint: after the TP4056 thermal vias changed the solve, the autorouted VBAT tie (C_UVLO
+        -> temperature guard) put its layer-change via at (-16.77, -20.68), 0.035mm from the D3 trace.
+        This keepout (open board; nearest pads are R_THH at y=-23.4) moves that via elsewhere. */}
+    <keepout shape="circle" radius="0.5mm" layers={["top", "bottom"]} pcbX={-16.8} pcbY={-20.7} />
 
     {/* Custom pin labels beside each header row (inboard side, away from the board edge) */}
     <PinLabels x={25.9} align="center_right" y0={-22.31} labels={["3V3", "GND", "SCL", "SDA"]} />

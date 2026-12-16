@@ -73,12 +73,15 @@ export const BatteryPower = () => (
 
     {/* ---------------- USB-C backup charger: TP4056 linear, 500mA ----------------
         6-pin power-only USB-C receptacle. 5.1k Rd on CC1/CC2 lets any USB-C charger
-        supply 5V (default USB power is enough for 500mA). */}
+        supply 5V (default USB power is enough for 500mA).
+        Shell front face at x = pcbX + 4.9 = 32.5: flush with the board edge (32.5). allowOffBoard
+        keeps the edge-touching body from tripping the outside-board check. */}
     <TYPE_C_6P
       name="J_USBC"
-      pcbX={27.2}
+      pcbX={27.6}
       pcbY={7.9}
       pcbRotation={90}
+      allowOffBoard
       connections={{
         VBUS1: "net.VBUS",
         VBUS2: "net.VBUS",
@@ -189,11 +192,11 @@ export const BatteryPower = () => (
     {/* ---------------- Hand-routed power paths (top layer) ----------------
         Autorouter does not reliably honor trace width, so the USB-C charge path, the
         battery connection and the 3V3 rail are drawn explicitly. Coordinates are absolute board mm. */}
-    {/* VBUS: VBUS1 -> link under the connector shell (x=26.7, outboard of the CC pads) -> VBUS2 ->
+    {/* VBUS: VBUS1 -> link under the connector shell (x=27.1, outboard of the CC pads) -> VBUS2 ->
         straight left at y=9.4 to the TP4056 VCC pin. CC1/CC2 escape left below this run. */}
-    <PowerTrace from=".J_USBC > .VBUS1" fromFrame={[27.2, 7.9, 90]} to=".J_USBC > .VBUS2"
-      via={[[26.7, 6.4], [26.7, 9.4]]} width="0.6mm" />
-    <PowerTrace from=".J_USBC > .VBUS2" fromFrame={[27.2, 7.9, 90]} to=".U_USB_CHG > .VCC"
+    <PowerTrace from=".J_USBC > .VBUS1" fromFrame={[27.6, 7.9, 90]} to=".J_USBC > .VBUS2"
+      via={[[27.1, 6.4], [27.1, 9.4]]} width="0.6mm" />
+    <PowerTrace from=".J_USBC > .VBUS2" fromFrame={[27.6, 7.9, 90]} to=".U_USB_CHG > .VCC"
       via={[]} width="0.6mm" />
     <PowerTrace from=".C_USB_IN > .pin1" fromFrame={[21.3, 11.1, 90]} to=".U_USB_CHG > .VCC"
       via={[[21.3, 9.4]]} width="0.6mm" />
@@ -202,9 +205,9 @@ export const BatteryPower = () => (
     <PowerTrace from=".R_USB_SNUB > .pin2" fromFrame={[23.4, 11.2, 90]} to=".C_USB_SNUB > .pin1"
       via={[]} width="0.5mm" />
     {/* CC1/CC2 -> 5.1k pull-downs between the charger and the connector */}
-    <PowerTrace from=".J_USBC > .CC1" fromFrame={[27.2, 7.9, 90]} to=".R_CC1 > .pin1"
+    <PowerTrace from=".J_USBC > .CC1" fromFrame={[27.6, 7.9, 90]} to=".R_CC1 > .pin1"
       via={[[23.6, 7.4]]} width="0.25mm" />
-    <PowerTrace from=".J_USBC > .CC2" fromFrame={[27.2, 7.9, 90]} to=".R_CC2 > .pin1"
+    <PowerTrace from=".J_USBC > .CC2" fromFrame={[27.6, 7.9, 90]} to=".R_CC2 > .pin1"
       via={[[22, 8.4]]} width="0.25mm" />
     {/* VBUS feed to the pocket left of the charger (R_LED, R_CE): from VCC along the VCC edge at
         y=9.55, down the gap between the left pin row and the exposed pad (x=14.25, >=0.3mm from
@@ -279,5 +282,9 @@ export const BatteryPower = () => (
     {/* Battery negative -> protection FET S1 (charge/discharge current flows here) */}
     <PowerTrace from=".J_BATT > .B_NEG" fromFrame={[6, 19.6, 0]} to=".Q_PROT > .S1"
       via={[[11.8, 19.6], [11.8, 21.95]]} />
+    {/* DW01A GND (uA) -> Q_PROT S1 (BATT_NEG), over the top of the FET at y=23.0 (1.35mm copper-to-edge).
+        Left to the autorouter it went 1mm wide along y=24, with its copper on the board edge. */}
+    <PowerTrace from=".U_PROT > .GND" fromFrame={[20, 21, 0]} to=".Q_PROT > .S1"
+      via={[[19.05, 23.0], [14.15, 23.0]]} width="0.3mm" />
   </group>
 )

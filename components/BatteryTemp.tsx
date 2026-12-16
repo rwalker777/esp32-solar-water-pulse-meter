@@ -89,9 +89,12 @@ export const BatteryTemp = () => (
       connections={{ pin1: "net.TH_HOT", pin2: "net.GND" }} />
 
     {/* On-board NTC (100k 1% B3950, 0603, SDNT1608X104F3950FTF), mid-board over the pack, ~20mm from
-        the chargers. Custom footprint: the two 0603 pads, a solder-masked top tab off pin 1 with four
-        tented vias, and a 5x5mm solder-masked bottom island (all pin 1 = NTC_ONB). A 10x10mm thermal
-        gap pad between the island and the pack couples it. */}
+        the chargers. RT_BRD is a plain 0603 footprint (so the pick-and-place centroid is the part itself).
+        Its thermal path to the pack is a separate copper-only footprint, HS_NTC (not placed, not in the BOM):
+        a solder-masked top tab joined to RT_BRD pin 1 by a short 0.8mm trace, four tented 0.3mm vias, and a
+        5x5mm solder-masked bottom island (all NTC_ONB). A 10x10mm thermal gap pad between the island and the
+        pack couples it. HS_NTC is isSmt={false} because tscircuit pastes every plated hole of a part with SMD
+        pads on both layers (ignoring coveredWithSolderMask), which would leave solder balls on the mask. */}
     <chip
       name="RT_BRD"
       supplierPartNumbers={{ jlcpcb: ["C919169"] }}
@@ -105,18 +108,36 @@ export const BatteryTemp = () => (
         <footprint>
           <smtpad portHints={["pin1"]} shape="rect" pcbX={-0.825} pcbY={0} width={0.8} height={0.95} />
           <smtpad portHints={["pin2"]} shape="rect" pcbX={0.825} pcbY={0} width={0.8} height={0.95} />
-          <smtpad portHints={["pin1"]} shape="rect" pcbX={-2.2} pcbY={0} width={2.4} height={1.6}
-            coveredWithSolderMask noSolderPaste />
-          {[[-1.9, 0.4], [-1.9, -0.4], [-2.8, 0.4], [-2.8, -0.4]].map(([x, y]) => (
-            <platedhole portHints={["pin1"]} shape="circle" holeDiameter={0.3} outerDiameter={0.6}
-              pcbX={x} pcbY={y} coveredWithSolderMask />
-          ))}
-          <smtpad portHints={["pin1"]} shape="rect" layer="bottom" pcbX={-1.0} pcbY={0} width={5} height={5}
-            coveredWithSolderMask noSolderPaste />
-          <courtyardrect pcbX={-1.15} pcbY={0} width={4.5} height={2.0} />
+          <courtyardrect pcbX={0} pcbY={0} width={2.9} height={1.5} />
         </footprint>
       }
     />
+    <chip
+      name="HS_NTC"
+      isSmt={false}
+      doNotPlace
+      bomDisabled
+      pcbX={-21.0}
+      pcbY={-14.5}
+      pcbRotation={0}
+      pinLabels={{ pin1: "NTC_ONB" }}
+      connections={{ pin1: "net.NTC_ONB" }}
+      footprint={
+        <footprint>
+          {/* top tab x -22.4..-20.45 (0.225mm gap to the RT_BRD pin-1 pad, bridged by the trace below) */}
+          <smtpad portHints={["pin1"]} shape="rect" pcbX={-0.425} pcbY={0} width={1.95} height={1.6}
+            coveredWithSolderMask noSolderPaste />
+          {[[0.1, 0.4], [0.1, -0.4], [-0.8, 0.4], [-0.8, -0.4]].map(([x, y]) => (
+            <platedhole portHints={["pin1"]} shape="circle" holeDiameter={0.3} outerDiameter={0.6}
+              pcbX={x} pcbY={y} coveredWithSolderMask />
+          ))}
+          <smtpad portHints={["pin1"]} shape="rect" layer="bottom" pcbX={1.0} pcbY={0} width={5} height={5}
+            coveredWithSolderMask noSolderPaste />
+        </footprint>
+      }
+    />
+    <PowerTrace from=".RT_BRD > .pin1" fromFrame={[-19.0, -14.5, 0]} to=".HS_NTC > .pin1"
+      via={[]} width="0.8mm" />
     <silkscreentext text="PACK TEMP" pcbX={-19.6} pcbY={-16.1} fontSize="0.7mm" />
 
     {/* Sensor select / off-board probe: 1x3 2.54mm header on the bottom edge (same part as J_ADC_SEL).

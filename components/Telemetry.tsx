@@ -5,7 +5,7 @@ import { PowerTrace } from "./parts/PowerTrace"
  * MAX17048 1S fuel gauge (I2C 0x36) and solar panel voltage sense divider.
  */
 export const Telemetry = () => (
-  <group name="Telemetry" pcbX={0} pcbY={0}>
+  <group name="Telemetry" schX={12} schY={-6} pcbX={0} pcbY={0}>
     {/* MAX17048G+T10 (TDFN-8 2x2, LCSC C2682616). Pinout per datasheet:
         1 CTG, 2 CELL, 3 VDD, 4 GND, 5 ALRT, 6 QSTRT, 7 SCL, 8 SDA, EP=GND.
         CTG and QSTRT tied to GND per datasheet; ALRT (open-drain) left unconnected. */}

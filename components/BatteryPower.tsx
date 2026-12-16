@@ -20,10 +20,10 @@ import { A_1N4148WS } from "./parts/A_1N4148WS"
  *   VCC_3V3   - LDO output feeding the XIAO 3V3 pin
  */
 export const BatteryPower = () => (
-  <group name="BatteryPower" pcbX={0} pcbY={0}>
+  <group name="BatteryPower" schX={0} schY={0} pcbX={0} pcbY={0}>
     {/* 1S 18650 parallel pack: board-edge 5.08mm screw terminal, wire entry facing y+ */}
     <ScrewTerminal2P
-      name="J_BATT"
+      name="J_BATT" schX={-12} schY={0.8}
       pin1Label="B_POS"
       pin2Label="B_NEG"
       silkMarks={["+", "-"]}
@@ -37,7 +37,7 @@ export const BatteryPower = () => (
         OD -> discharge FET (G1, S1 at BATT_NEG), OC -> charge FET (G2, S2 at GND/P-).
         Over-discharge 2.5V, over-charge 4.3V, over-current 150mV across the FET pair. */}
     <DW01A
-      name="U_PROT"
+      name="U_PROT" schX={-2} schY={0}
       pcbX={20}
       pcbY={21} pcbRotation={0}
       connections={{
@@ -50,17 +50,17 @@ export const BatteryPower = () => (
       }}
     />
     {/* Decoupling must be < 1.0mm from U_PROT VCC/GND (SPEC DRC rule) */}
-    <capacitor name="C_PROT" capacitance="100nF" footprint="0603"
+    <capacitor name="C_PROT" schX={1.2} schY={-1.2} schOrientation="vertical" capacitance="100nF" footprint="0603"
       pcbX={20} pcbY={17.9} pcbRotation={0}
       connections={{ pin1: "net.PROT_VCC", pin2: "net.BATT_NEG" }} />
-    <resistor name="R_PROT_VCC" resistance="100" footprint="0603"
+    <resistor name="R_PROT_VCC" schX={1.2} schY={1.4} schOrientation="vertical" resistance="100" footprint="0603"
       pcbX={23.5} pcbY={21} pcbRotation={90}
       connections={{ pin1: "net.VBAT", pin2: "net.PROT_VCC" }} />
-    <resistor name="R_PROT_VM" resistance="1k" footprint="0603"
+    <resistor name="R_PROT_VM" schX={-4} schY={-1.4} schOrientation="vertical" resistance="1k" footprint="0603"
       pcbX={15.5} pcbY={17.9} pcbRotation={0}
       connections={{ pin1: "net.PROT_VM", pin2: "net.GND" }} />
     <FS8205A
-      name="Q_PROT"
+      name="Q_PROT" schX={-6} schY={0}
       pcbX={15.5}
       pcbY={21} pcbRotation={180}
       connections={{
@@ -77,7 +77,7 @@ export const BatteryPower = () => (
         Shell front face at x = pcbX + 4.9 = 32.5: flush with the board edge (32.5). allowOffBoard
         keeps the edge-touching body from tripping the outside-board check. */}
     <TYPE_C_6P
-      name="J_USBC"
+      name="J_USBC" schX={-11} schY={5}
       pcbX={27.6}
       pcbY={7.9}
       pcbRotation={90}
@@ -92,10 +92,10 @@ export const BatteryPower = () => (
         CC2: "net.USB_CC2",
       }}
     />
-    <resistor name="R_CC1" resistance="5.1k" footprint="0603"
+    <resistor name="R_CC1" schX={-13.2} schY={3.4} schOrientation="vertical" resistance="5.1k" footprint="0603"
       pcbX={23.6} pcbY={6.2} pcbRotation={270}
       connections={{ pin1: "net.USB_CC1", pin2: "net.GND" }} />
-    <resistor name="R_CC2" resistance="5.1k" footprint="0603"
+    <resistor name="R_CC2" schX={-8.6} schY={3.8} schOrientation="vertical" resistance="5.1k" footprint="0603"
       pcbX={22} pcbY={7.2} pcbRotation={270}
       connections={{ pin1: "net.USB_CC2", pin2: "net.GND" }} />
 
@@ -106,7 +106,7 @@ export const BatteryPower = () => (
         to VBUS (R_CE) so the battery-temperature guard can pull it low (D_INH_CE). CHRG drives
         the USB-charging LED; STDBY is unused. */}
     <TP4056_42_ESOP8
-      name="U_USB_CHG"
+      name="U_USB_CHG" schX={0.5} schY={5}
       pcbX={16}
       pcbY={7.5}
       pcbRotation={90}
@@ -121,39 +121,39 @@ export const BatteryPower = () => (
         EP: "net.GND",
       }}
     />
-    <resistor name="R_PROG" resistance="2.4k" footprint="0603"
+    <resistor name="R_PROG" schX={-2} schY={6.6} schOrientation="vertical" resistance="2.4k" footprint="0603"
       pcbX={20.4} pcbY={3} pcbRotation={270}
       connections={{ pin1: "net.USB_PROG", pin2: "net.GND" }} />
     {/* Input: 10uF at VCC + 2R/10uF RC snubber against hot-plug ringing (TP4056 VCC abs max 8V) */}
-    <capacitor name="C_USB_IN" capacitance="10uF" maxVoltageRating="25V" footprint="0805"
+    <capacitor name="C_USB_IN" schX={-6.8} schY={4.4} schOrientation="vertical" capacitance="10uF" maxVoltageRating="25V" footprint="0805"
       maxDecouplingTraceLength="15mm"
       pcbX={21.3} pcbY={11.1} pcbRotation={90}
       connections={{ pin1: "net.VBUS", pin2: "net.GND" }} />
-    <resistor name="R_USB_SNUB" resistance="2" footprint="0603"
+    <resistor name="R_USB_SNUB" schX={-5.2} schY={5} schOrientation="vertical" resistance="2" footprint="0603"
       pcbX={23.4} pcbY={11.2} pcbRotation={90}
       connections={{ pin1: "net.VBUS", pin2: "net.USB_SNUB" }} />
-    <capacitor name="C_USB_SNUB" capacitance="10uF" maxVoltageRating="25V" footprint="0805"
+    <capacitor name="C_USB_SNUB" schX={-5.2} schY={3.6} schOrientation="vertical" capacitance="10uF" maxVoltageRating="25V" footprint="0805"
       pcbX={23.4} pcbY={14.6} pcbRotation={90}
       connections={{ pin1: "net.USB_SNUB", pin2: "net.GND" }} />
     {/* CE pull-up: the battery-temperature guard (BatteryTemp.tsx) pulls CE low through D_INH_CE
         to stop USB charging when the pack is too cold or too hot */}
-    <resistor name="R_CE" resistance="100k" footprint="0603"
+    <resistor name="R_CE" schX={2.6} schY={6.6} schOrientation="vertical" resistance="100k" footprint="0603"
       pcbX={10.65} pcbY={5.6} pcbRotation={0}
       connections={{ pin1: "net.VBUS", pin2: "net.USB_CE" }} />
-    <A_1N4148WS name="D_INH_CE" pcbX={5.2} pcbY={6.4} pcbRotation={90}
+    <A_1N4148WS name="D_INH_CE" schX={3.4} schY={5.1} schOrientation="pos_left" pcbX={5.2} pcbY={6.4} pcbRotation={90}
       connections={{ anode: "net.USB_CE", cathode: "net.CHG_INH" }} />
     {/* USB-charging indicator: red LED from VBUS into the open-drain CHRG pin. Lit only while the
         TP4056 is charging; powered from VBUS, so it never draws battery current. ~3mA. */}
-    <resistor name="R_LED" resistance="1k" footprint="0603"
+    <resistor name="R_LED" schX={5} schY={3.8} schOrientation="pos_right" resistance="1k" footprint="0603"
       pcbX={7.6} pcbY={7.25} pcbRotation={0}
       connections={{ pin1: "net.VBUS", pin2: "net.USB_LED_A" }} />
-    <led name="LED_CHG" color="red" footprint="0603"
+    <led name="LED_CHG" schX={3.2} schY={3.8} schOrientation="neg_left" color="red" footprint="0603"
       supplierPartNumbers={{ jlcpcb: ["C2286"] }}
       pcbX={10.65} pcbY={7.25} pcbRotation={0}
       connections={{ anode: "net.USB_LED_A", cathode: "net.USB_CHRG_N" }} />
     <silkscreentext text="CHG" pcbX={10.65} pcbY={8.4} fontSize="0.7mm" />
     {/* Output: 10uF at BAT (datasheet) */}
-    <capacitor name="C_USB_BAT" capacitance="10uF" maxVoltageRating="10V" footprint="0805"
+    <capacitor name="C_USB_BAT" schX={-3.4} schY={4.4} schOrientation="vertical" capacitance="10uF" maxVoltageRating="10V" footprint="0805"
       pcbX={10.5} pcbY={11} pcbRotation={90}
       connections={{ pin1: "net.VBAT", pin2: "net.GND" }} />
 
@@ -161,17 +161,17 @@ export const BatteryPower = () => (
         SSP61CC3302MR CMOS-output detector: output low below 3.30V (falling), releases at
         ~3.47V (5% hysteresis) -> drives RT9080 EN directly. Solar recovery is automatic. */}
     <SSP61CC3302MR
-      name="U_UVLO"
+      name="U_UVLO" schX={-9} schY={-5}
       pcbX={7.5}
       pcbY={-1} pcbRotation={0}
       connections={{ VIN: "net.VBAT", GND: "net.GND", VOUT: "net.LDO_EN" }}
     />
-    <capacitor name="C_UVLO" capacitance="100nF" footprint="0603" maxDecouplingTraceLength="5mm"
+    <capacitor name="C_UVLO" schX={-6.8} schY={-5.6} schOrientation="vertical" capacitance="100nF" footprint="0603" maxDecouplingTraceLength="5mm"
       pcbX={7.5} pcbY={-3.9} pcbRotation={0}
       connections={{ pin1: "net.VBAT", pin2: "net.GND" }} />
     {/* RT9080-33GJ5: 600mA, 2uA Iq, 0.31V dropout @600mA */}
     <RT9080_33GJ5
-      name="U_LDO"
+      name="U_LDO" schX={-2} schY={-5}
       pcbX={12.5}
       pcbY={-1} pcbRotation={180}
       connections={{
@@ -181,10 +181,10 @@ export const BatteryPower = () => (
         VOUT: "net.VCC_3V3",
       }}
     />
-    <capacitor name="C_LDO_IN" capacitance="10uF" maxVoltageRating="10V" footprint="0805"
+    <capacitor name="C_LDO_IN" schX={-4.6} schY={-6} schOrientation="vertical" capacitance="10uF" maxVoltageRating="10V" footprint="0805"
       pcbX={12.5} pcbY={2.5} pcbRotation={180}
       connections={{ pin1: "net.VBAT", pin2: "net.GND" }} />
-    <capacitor name="C_LDO_OUT" capacitance="22uF" maxVoltageRating="10V" footprint="0805" maxDecouplingTraceLength="30mm"
+    <capacitor name="C_LDO_OUT" schX={0.6} schY={-5.6} schOrientation="vertical" capacitance="22uF" maxVoltageRating="10V" footprint="0805" maxDecouplingTraceLength="30mm"
       pcbX={16.2} pcbY={-1} pcbRotation={90}
       connections={{ pin1: "net.VCC_3V3", pin2: "net.GND" }} />
 
@@ -258,7 +258,7 @@ export const BatteryPower = () => (
         Polarity: pin1 (right) = +, pin2 (left) = -. JST battery-lead polarity is NOT standardized: check every pack.
         Use either J_BATT or J_BATT_JST, never both at once. */}
     <S2B_PH_K_S
-      name="J_BATT_JST"
+      name="J_BATT_JST" schX={-12} schY={-0.8}
       pcbX={-7.75}
       pcbY={17.8}
       pcbRotation={0}

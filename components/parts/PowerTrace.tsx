@@ -33,5 +33,7 @@ export const PowerTrace = (props: {
     }
     return p
   })
-  return <trace from={from} to={to} thickness={width} pcbPath={pcbPath} />
+  // Name from the endpoints (".U_LDO > .VIN" -> "U_LDO_VIN"); every from/to pair on the board is unique.
+  const tag = (sel: string) => sel.replace(/[\s.]/g, "").replace(">", "_")
+  return <trace name={`pt_${tag(from)}__${tag(to)}`} from={from} to={to} thickness={width} pcbPath={pcbPath} />
 }

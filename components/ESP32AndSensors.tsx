@@ -27,16 +27,16 @@ const PinLabels = (props: {
 }) => (
   <>
     {props.labels.map((t, i) => (
-      <silkscreentext text={t} pcbX={props.x} pcbY={props.y0 + i * 2.54} fontSize="0.7mm"
+      <silkscreentext key={i} text={t} pcbX={props.x} pcbY={props.y0 + i * 2.54} fontSize="0.7mm"
         anchorAlignment={props.align} />
     ))}
   </>
 )
 
 export const ESP32AndSensors = () => (
-  <group name="ESP32AndSensors" pcbX={0} pcbY={0}>
+  <group name="ESP32AndSensors" schX={0} schY={4} pcbX={0} pcbY={0}>
     <pinheader
-      name="J_XIAO_L"
+      name="J_XIAO_L" schX={0} schY={2}
       pinCount={7}
       pitch="2.54mm"
       gender="female"
@@ -63,7 +63,7 @@ export const ESP32AndSensors = () => (
       }}
     />
     <pinheader
-      name="J_XIAO_R"
+      name="J_XIAO_R" schX={0} schY={-1.6} schFacingDirection="right"
       pinCount={7}
       pitch="2.54mm"
       gender="female"
@@ -99,10 +99,10 @@ export const ESP32AndSensors = () => (
     />
 
     {/* Shared I2C pull-ups (single pair for the whole bus) */}
-    <resistor name="R_SDA" resistance="4.7k" footprint="0603"
+    <resistor name="R_SDA" schX={-2.8} schY={4.2} schOrientation="vertical" resistance="4.7k" footprint="0603"
       pcbX={16.5} pcbY={-14} pcbRotation={270}
       connections={{ pin1: "net.VCC_3V3", pin2: "net.I2C_SDA" }} />
-    <resistor name="R_SCL" resistance="4.7k" footprint="0603"
+    <resistor name="R_SCL" schX={-1.2} schY={4.2} schOrientation="vertical" resistance="4.7k" footprint="0603"
       pcbX={18.5} pcbY={-14} pcbRotation={270}
       connections={{ pin1: "net.VCC_3V3", pin2: "net.I2C_SCL" }} />
 
@@ -121,15 +121,15 @@ export const ESP32AndSensors = () => (
         The diode blocks positive cable transients from D1. Parked magnet costs ~36uA total (R_METER 33uA + R_PULSE 3.3uA).
         C_PULSE is 0805 so it can be raised to 1uF (100ms) for coarse meters; keep 100nF for 0.1 L/pulse.
         D1 is RTC/LP-capable (deep-sleep wake, LP-core readable) on every supported XIAO / QT Py board. */}
-    <resistor name="R_PULSE" resistance="1M" footprint="0603"
+    <resistor name="R_PULSE" schX={2.4} schY={3.4} schOrientation="vertical" resistance="1M" footprint="0603"
       pcbX={16.5} pcbY={-25} pcbRotation={90}
       connections={{ pin1: "net.VCC_3V3", pin2: "net.PULSE_SIG" }} />
-    <A_1N4148WS name="D_PULSE" pcbX={18.5} pcbY={-27.9} pcbRotation={180}
+    <A_1N4148WS name="D_PULSE" schX={3.4} schY={2.4} schOrientation="pos_left" pcbX={18.5} pcbY={-27.9} pcbRotation={180}
       connections={{ anode: "net.PULSE_SIG", cathode: "net.PULSE_LINE" }} />
-    <capacitor name="C_PULSE" capacitance="100nF" footprint="0805"
+    <capacitor name="C_PULSE" schX={4.8} schY={1.2} schOrientation="vertical" capacitance="100nF" footprint="0805"
       pcbX={19.6} pcbY={-25} pcbRotation={90}
       connections={{ pin1: "net.PULSE_LINE", pin2: "net.GND" }} />
-    <resistor name="R_METER" resistance="100k" footprint="0603"
+    <resistor name="R_METER" schX={4.8} schY={3.4} schOrientation="vertical" resistance="100k" footprint="0603"
       pcbX={24.1} pcbY={-25} pcbRotation={270}
       connections={{ pin1: "net.VCC_3V3", pin2: "net.PULSE_LINE" }} />
     {/* PULSE_LINE hand-routed: J_PULSE pin1 -> straight up to D_PULSE cathode; C_PULSE -> R_METER (bottom pin).
@@ -153,7 +153,7 @@ export const ESP32AndSensors = () => (
         Default cap on pins 2-3 = D0 (ADC1 on XIAO C6/C3/S3/C5 and QT Py C3; marked by the silkscreen bar).
         Move the cap to pins 1-2 = D2 for a QT Py ESP32-S2/S3 (their D0 is ADC2). */}
     <pinheader
-      name="J_ADC_SEL"
+      name="J_ADC_SEL" schX={-6} schY={-1.2}
       pinCount={3}
       pitch="2.54mm"
       gender="male"
@@ -172,7 +172,7 @@ export const ESP32AndSensors = () => (
         headers on the right edge (straight, male).
         I2C order from the USB-C end: SDA, SCL, GND, 3V3 (pin4..pin1), matching common AHT20/AHT30/BMP280 modules. */}
     <pinheader
-      name="J_PULSE"
+      name="J_PULSE" schX={6.4} schY={2.4} schFacingDirection="left"
       pinCount={2}
       pitch="2.54mm"
       gender="male"
@@ -183,7 +183,7 @@ export const ESP32AndSensors = () => (
       connections={{ pin1: "net.PULSE_LINE", pin2: "net.GND" }}
     />
     <pinheader
-      name="J_I2C_1"
+      name="J_I2C_1" schX={-6} schY={3}
       pinCount={4}
       pitch="2.54mm"
       gender="male"
@@ -199,7 +199,7 @@ export const ESP32AndSensors = () => (
       }}
     />
     <pinheader
-      name="J_I2C_2"
+      name="J_I2C_2" schX={-6} schY={1}
       pinCount={4}
       pitch="2.54mm"
       gender="male"
@@ -233,7 +233,7 @@ export const ESP32AndSensors = () => (
     {/* Left board edge: spare XIAO pins, labelled with board-independent D-numbers.
         D0/D2 are not repeated here: both are reachable on the J_ADC_SEL header (the one without the cap is free). */}
     <pinheader
-      name="J_GPIO"
+      name="J_GPIO" schX={3} schY={-1.8}
       pinCount={8}
       pitch="2.54mm"
       gender="male"

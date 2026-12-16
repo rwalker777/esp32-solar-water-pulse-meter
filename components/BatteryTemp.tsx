@@ -31,12 +31,12 @@ import { PowerTrace } from "./parts/PowerTrace"
  * ADC and the pulse input. For pack-temperature telemetry use a DS18B20 on a J_GPIO pin instead.
  */
 export const BatteryTemp = () => (
-  <group name="BatteryTemp" pcbX={0} pcbY={0}>
+  <group name="BatteryTemp" schX={0} schY={-6} pcbX={0} pcbY={0}>
     {/* Comparator upright (rot 0) between J_NTC and the XIAO socket. Top pad row (left->right) VDD,
         OUTB, VINB-, VINB+; bottom row OUTA, VINA-, VINA+, VSS. The two outputs and the two NTC
         inputs each link straight across under the package. */}
     <MCP6547T_E_MS
-      name="U_TEMP"
+      name="U_TEMP" schX={0} schY={0}
       pcbX={-14.1}
       pcbY={-29.0}
       pcbRotation={0}
@@ -58,33 +58,33 @@ export const BatteryTemp = () => (
     {/* CHG_INH to the two steering diodes is autorouted (C_INH at D_INH_MPPT keeps it quiet) */}
 
     {/* Row A: supply filter and NTC pull-up (refdes hidden: the J_NTC pin labels sit below) */}
-    <capacitor name="C_NTCF" capacitance="1uF" footprint="0603"
+    <capacitor name="C_NTCF" schX={4} schY={0.9} schOrientation="vertical" capacitance="1uF" footprint="0603"
       pcbX={-23.9} pcbY={-27.4} pcbRotation={0} pcbSx={{ "& silkscreentext": { visibility: "hidden" } }}
       connections={{ pin1: "net.NTC_VDD", pin2: "net.GND" }} />
-    <resistor name="R_NTCF" resistance="10k" footprint="0603"
+    <resistor name="R_NTCF" schX={2.8} schY={1.6} schOrientation="horizontal" resistance="10k" footprint="0603"
       pcbX={-20.65} pcbY={-27.4} pcbRotation={0} pcbSx={{ "& silkscreentext": { visibility: "hidden" } }}
       connections={{ pin1: "net.VBAT", pin2: "net.NTC_VDD" }} />
-    <resistor name="R_NTC_TOP" resistance="1M" footprint="0603"
+    <resistor name="R_NTC_TOP" schX={-2.6} schY={1.4} schOrientation="vertical" resistance="1M" footprint="0603"
       pcbX={-17.4} pcbY={-27.4} pcbRotation={0} pcbSx={{ "& silkscreentext": { visibility: "hidden" } }}
       connections={{ pin1: "net.NTC_VDD", pin2: "net.NTC_SENSE" }} />
     {/* Row B */}
-    <resistor name="R_THC" resistance="2M" footprint="0603"
+    <resistor name="R_THC" schX={5.4} schY={1} schOrientation="vertical" resistance="2M" footprint="0603"
       pcbX={-23.9} pcbY={-25.4} pcbRotation={0}
       connections={{ pin1: "net.NTC_VDD", pin2: "net.TH_COLD" }} />
-    <capacitor name="C_THC" capacitance="100nF" footprint="0603"
+    <capacitor name="C_THC" schX={6.9} schY={-0.2} schOrientation="vertical" capacitance="100nF" footprint="0603"
       pcbX={-20.65} pcbY={-25.4} pcbRotation={0}
       connections={{ pin1: "net.TH_COLD", pin2: "net.GND" }} />
-    <capacitor name="C_NTC" capacitance="100nF" footprint="0603"
+    <capacitor name="C_NTC" schX={-3.8} schY={-0.8} schOrientation="vertical" capacitance="100nF" footprint="0603"
       pcbX={-17.4} pcbY={-25.4} pcbRotation={0}
       connections={{ pin1: "net.NTC_SENSE", pin2: "net.GND" }} />
     {/* Row C */}
-    <resistor name="R_THM" resistance="510k" footprint="0603"
+    <resistor name="R_THM" schX={5.4} schY={-0.6} schOrientation="vertical" resistance="510k" footprint="0603"
       pcbX={-23.9} pcbY={-23.4} pcbRotation={0}
       connections={{ pin1: "net.TH_COLD", pin2: "net.TH_HOT" }} />
-    <capacitor name="C_THH" capacitance="100nF" footprint="0603"
+    <capacitor name="C_THH" schX={6.9} schY={-1.8} schOrientation="vertical" capacitance="100nF" footprint="0603"
       pcbX={-20.65} pcbY={-23.4} pcbRotation={0}
       connections={{ pin1: "net.TH_HOT", pin2: "net.GND" }} />
-    <resistor name="R_THH" resistance="120k" footprint="0603"
+    <resistor name="R_THH" schX={5.4} schY={-2.2} schOrientation="vertical" resistance="120k" footprint="0603"
       pcbX={-17.4} pcbY={-23.4} pcbRotation={0}
       connections={{ pin1: "net.TH_HOT", pin2: "net.GND" }} />
 
@@ -96,7 +96,7 @@ export const BatteryTemp = () => (
         pack couples it. HS_NTC is isSmt={false} because tscircuit pastes every plated hole of a part with SMD
         pads on both layers (ignoring coveredWithSolderMask), which would leave solder balls on the mask. */}
     <chip
-      name="RT_BRD"
+      name="RT_BRD" schX={-0.2} schY={-3}
       supplierPartNumbers={{ jlcpcb: ["C919169"] }}
       manufacturerPartNumber="SDNT1608X104F3950FTF"
       pcbX={-19.0}
@@ -113,7 +113,7 @@ export const BatteryTemp = () => (
       }
     />
     <chip
-      name="HS_NTC"
+      name="HS_NTC" schX={-0.2} schY={-4}
       isSmt={false}
       doNotPlace
       bomDisabled
@@ -128,7 +128,7 @@ export const BatteryTemp = () => (
           <smtpad portHints={["pin1"]} shape="rect" pcbX={-0.425} pcbY={0} width={1.95} height={1.6}
             coveredWithSolderMask noSolderPaste />
           {[[0.1, 0.4], [0.1, -0.4], [-0.8, 0.4], [-0.8, -0.4]].map(([x, y]) => (
-            <platedhole portHints={["pin1"]} shape="circle" holeDiameter={0.3} outerDiameter={0.6}
+            <platedhole key={`v${x}_${y}`} portHints={["pin1"]} shape="circle" holeDiameter={0.3} outerDiameter={0.6}
               pcbX={x} pcbY={y} coveredWithSolderMask />
           ))}
           <smtpad portHints={["pin1"]} shape="rect" layer="bottom" pcbX={1.0} pcbY={0} width={5} height={5}
@@ -144,7 +144,7 @@ export const BatteryTemp = () => (
         pin1 = on-board NTC, pin2 = NTC_SENSE, pin3 = GND. Cap on 1-2 (default, silk bar) = on-board;
         probe on 2-3 = off-board. */}
     <pinheader
-      name="J_NTC"
+      name="J_NTC" schX={-2.6} schY={-2} schFacingDirection="right"
       pinCount={3}
       pitch="2.54mm"
       supplierPartNumbers={{ jlcpcb: ["C7430359"] }}

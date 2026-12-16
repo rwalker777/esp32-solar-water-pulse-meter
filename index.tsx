@@ -40,11 +40,17 @@ export default () => (
     <net name="GND" isGroundNet nominalTraceWidth="0.5mm" />
     <net name="VCC_3V3" isPowerNet nominalTraceWidth="0.5mm" />
 
-    <MpptCharger />
-    <BatteryPower />
-    <Telemetry />
-    <ESP32AndSensors />
-    <BatteryTemp />
+    {/* Schematic: two A4 sheets, every group and part hand-placed (schX/schY, in schematic units of
+        9.24mm; an A4 drawing area is ~31 x 21.6 units). Sheets are schematic-only: no PCB effect. */}
+    <schematicsheet name="Power">
+      <MpptCharger />
+      <BatteryPower />
+    </schematicsheet>
+    <schematicsheet name="Control and sensors">
+      <Telemetry />
+      <ESP32AndSensors />
+      <BatteryTemp />
+    </schematicsheet>
 
     {/* 4x M3 mounting holes (3.2mm NPTH), 3.5mm in from each edge (58 x 50mm pattern).
         6.6mm keepout = M3 washer/standoff footprint: no copper, pour or parts under the screw head. */}
@@ -53,12 +59,10 @@ export default () => (
       [29, 21],
       [-29, -29],
       [29, -29],
-    ].map(([x, y], i) => (
-      <>
-        <hole key={`h${i}`} name={`H${i + 1}`} diameter="3.2mm" pcbX={x} pcbY={y} />
-        <keepout key={`k${i}`} shape="circle" radius="3.3mm" layers={["top", "bottom"]} pcbX={x} pcbY={y} />
-      </>
-    ))}
+    ].flatMap(([x, y], i) => [
+      <hole key={`h${i}`} name={`H${i + 1}`} diameter="3.2mm" pcbX={x} pcbY={y} />,
+      <keepout key={`k${i}`} shape="circle" radius="3.3mm" layers={["top", "bottom"]} pcbX={x} pcbY={y} />,
+    ])}
 
     {/* Solid bottom GND pour (SPEC manufacturing rule) + top GND pour so top-side
         power-return pads (D_BUCK, Q_PROT.S2, TP4056 EP, caps) tie straight into copper */}

@@ -26,10 +26,10 @@ import { RVT47UF35V67RV0039 } from "./parts/RVT47UF35V67RV0039"
  * MPPT setpoint:  Vmp = 1.205V * (1 + R_MPPT1 / R_MPPT2) = 1.205 * (1 + 100k/7.5k) = ~17.3V
  */
 export const MpptCharger = () => (
-  <group name="MpptCharger" pcbX={0} pcbY={0}>
+  <group name="MpptCharger" schX={0} schY={10.8} pcbX={0} pcbY={0}>
     {/* Solar panel input: board-edge 5.08mm screw terminal, wire entry facing y+ */}
     <ScrewTerminal2P
-      name="J_SOLAR"
+      name="J_SOLAR" schX={-12} schY={0}
       pin1Label="SOLAR_POS"
       pin2Label="GND"
       silkMarks={["+", "-"]}
@@ -43,7 +43,7 @@ export const MpptCharger = () => (
         Loss ~0.4V x ~0.5A input current = ~0.2W (~2.4%) at full charge.
         Horizontal under the top-left mounting hole, cathode (left) drops straight onto the VSOLAR rail. */}
     <SS34
-      name="D_SOLAR_REV"
+      name="D_SOLAR_REV" schX={-13.4} schY={1.3} schOrientation="neg_top"
       pcbX={-28.7}
       pcbY={15.6} pcbRotation={0}
       connections={{ anode: "net.SOLAR_IN", cathode: "net.VSOLAR" }}
@@ -54,13 +54,13 @@ export const MpptCharger = () => (
         (datasheet recommends electrolytic + ceramic); SMAJ24A (Vbr >= 26.7V, above a cold
         12V-panel Voc of ~24.8V at -20C) clamps what is left. */}
     <SMAJ24A
-      name="D_SOLAR_TVS"
+      name="D_SOLAR_TVS" schX={-12.6} schY={-2.5}
       pcbX={-29.8}
       pcbY={4} pcbRotation={270}
       connections={{ C: "net.VSOLAR", A: "net.GND" }}
     />
     <RVT47UF35V67RV0039
-      name="C_SOL_BULK"
+      name="C_SOL_BULK" schX={-6} schY={-2.5} schOrientation="vertical"
       maxVoltageRating="35V"
       pcbX={-22.5}
       pcbY={0.5} pcbRotation={0}
@@ -68,26 +68,26 @@ export const MpptCharger = () => (
     />
 
     {/* Input capacitors: 2x 10uF/50V X7R (>= 2x 21V Voc) + 100nF HF bypass */}
-    <capacitor name="C_SOL1" capacitance="10uF" maxVoltageRating="50V" footprint="1206"
+    <capacitor name="C_SOL1" schX={-10.8} schY={-2.5} schOrientation="vertical" capacitance="10uF" maxVoltageRating="50V" footprint="1206"
       supplierPartNumbers={{ jlcpcb: ["C531431"] }}
       pcbX={-30.5} pcbY={10.3} pcbRotation={270}
       connections={{ pin1: "net.VSOLAR", pin2: "net.GND" }} />
-    <capacitor name="C_SOL2" capacitance="10uF" maxVoltageRating="50V" footprint="1206"
+    <capacitor name="C_SOL2" schX={-9.2} schY={-2.5} schOrientation="vertical" capacitance="10uF" maxVoltageRating="50V" footprint="1206"
       supplierPartNumbers={{ jlcpcb: ["C531431"] }}
       pcbX={-27.6} pcbY={10.3} pcbRotation={270}
       connections={{ pin1: "net.VSOLAR", pin2: "net.GND" }} />
-    <capacitor name="C_SOL3" capacitance="100nF" maxVoltageRating="50V" footprint="0603"
+    <capacitor name="C_SOL3" schX={-7.6} schY={-2.5} schOrientation="vertical" capacitance="100nF" maxVoltageRating="50V" footprint="0603"
       pcbX={-25} pcbY={10.3} pcbRotation={270}
       connections={{ pin1: "net.VSOLAR", pin2: "net.GND" }} />
 
     {/* MPPT divider: Vmp = 1.205 * (1 + 100k/7.5k) = 17.27V (both JLC basic parts). Horizontal row under the CN3791, both rot 180:
         R_MPPT1 (right) taps the 0.3mm VSOLAR feed at y=-4.15; the MPPT pin drops onto the FB node;
         R_MPPT2's GND end (left) is tied to C_COM's GND pad. */}
-    <resistor name="R_MPPT1" resistance="100k" footprint="0603"
+    <resistor name="R_MPPT1" schX={5} schY={-1.6} schOrientation="vertical" resistance="100k" footprint="0603"
       supplierPartNumbers={{ jlcpcb: ["C25803"] }}
       pcbX={-4.6} pcbY={-2.4} pcbRotation={180}
       connections={{ pin1: "net.VSOLAR", pin2: "net.MPPT_FB" }} />
-    <resistor name="R_MPPT2" resistance="7.5k" footprint="0603"
+    <resistor name="R_MPPT2" schX={5} schY={-3} schOrientation="vertical" resistance="7.5k" footprint="0603"
       supplierPartNumbers={{ jlcpcb: ["C23234"] }}
       pcbX={-7.8} pcbY={-2.4} pcbRotation={180}
       connections={{ pin1: "net.MPPT_FB", pin2: "net.GND" }} />
@@ -96,7 +96,7 @@ export const MpptCharger = () => (
         CSP/BAT Kelvin pair is ~4.5mm (datasheet layout rule). Right column top->bottom:
         DRV, VCC, CSP, BAT, MPPT; left column: VG, GND, CHRG, DONE, COM. */}
     <CN3791
-      name="U_MPPT"
+      name="U_MPPT" schX={0} schY={0}
       pcbX={-6.5}
       pcbY={1.5} pcbRotation={270}
       connections={{
@@ -114,14 +114,14 @@ export const MpptCharger = () => (
       }}
     />
     {/* 100nF between VG and VCC (gate-drive supply), required by datasheet */}
-    <capacitor name="C_VG" capacitance="100nF" maxVoltageRating="50V" footprint="0603"
+    <capacitor name="C_VG" schX={-2.4} schY={1.2} schOrientation="horizontal" capacitance="100nF" maxVoltageRating="50V" footprint="0603"
       pcbX={-11.4} pcbY={3.8} pcbRotation={270}
       connections={{ pin1: "net.VSOLAR", pin2: "net.MPPT_VG" }} />
     {/* Loop compensation: COM -> 120R -> 220nF -> GND */}
-    <resistor name="R_COM" resistance="120" footprint="0603"
+    <resistor name="R_COM" schX={-2.4} schY={-1.4} schOrientation="vertical" resistance="120" footprint="0603"
       pcbX={-12.1} pcbY={-0.5} pcbRotation={180}
       connections={{ pin1: "net.MPPT_COM", pin2: "net.MPPT_COM_RC" }} />
-    <capacitor name="C_COM" capacitance="220nF" footprint="0603"
+    <capacitor name="C_COM" schX={-2.4} schY={-2.8} schOrientation="vertical" capacitance="220nF" footprint="0603"
       pcbX={-15.2} pcbY={-0.5} pcbRotation={180}
       connections={{ pin1: "net.MPPT_COM_RC", pin2: "net.GND" }} />
     {/* COM -> R_COM -> C_COM in a straight line at y=-0.5; C_COM GND to pour */}
@@ -158,14 +158,14 @@ export const MpptCharger = () => (
     {/* Battery-temperature inhibit: the guard (BatteryTemp.tsx) pulls CHG_INH low when the pack is
         too cold or too hot; D_INH_MPPT then clamps the MPPT pin to ~0.5V (< 1.205V), so the CN3791
         sees a collapsed panel and cuts the charge current. FB tap: y=-1.4 above R_MPPT2. */}
-    <A_1N4148WS name="D_INH_MPPT" pcbX={-11.4} pcbY={-2.55} pcbRotation={0}
+    <A_1N4148WS name="D_INH_MPPT" schX={6.6} schY={-2.3} schOrientation="pos_left" pcbX={-11.4} pcbY={-2.55} pcbRotation={0}
       connections={{ anode: "net.MPPT_FB", cathode: "net.CHG_INH" }} />
     <PowerTrace from=".R_MPPT1 > .pin2" fromFrame={[-4.6, -2.4, 180]} to=".D_INH_MPPT > .anode"
       via={[[-5.42, -1.4], [-10.23, -1.4]]} width="0.2mm" />
     {/* C_INH: holds CHG_INH low-impedance at the switching frequency when the guard releases it
         (or is unpowered), so switch-node pickup on the long CHG_INH run can't couple into MPPT_FB
         through the diode capacitance */}
-    <capacitor name="C_INH" capacitance="100nF" footprint="0603"
+    <capacitor name="C_INH" schX={8.2} schY={-2.8} schOrientation="pos_bottom" capacitance="100nF" footprint="0603"
       pcbX={-15} pcbY={-2.5} pcbRotation={0}
       connections={{ pin1: "net.GND", pin2: "net.CHG_INH" }} />
     <PowerTrace from=".C_INH > .pin2" fromFrame={[-15, -2.5, 0]} to=".D_INH_MPPT > .cathode"
@@ -173,21 +173,21 @@ export const MpptCharger = () => (
 
     {/* High-side P-FET switch: AO3401A (-30V, VGS clamp by CN3791 is ~6.3V typ / 8V max) */}
     <AO3401A
-      name="Q_SW"
+      name="Q_SW" schX={3.4} schY={0.4}
       pcbX={-21}
       pcbY={10.3} pcbRotation={90}
       connections={{ G: "net.MPPT_DRV", S: "net.VSOLAR", D: "net.MPPT_QD" }}
     />
     {/* Datasheet D1 position: blocks night-time back-feed into the panel side */}
     <SS34
-      name="D_SOLAR_BLOCK"
+      name="D_SOLAR_BLOCK" schX={3.47} schY={1.6} schOrientation="pos_bottom"
       pcbX={-11.5}
       pcbY={11} pcbRotation={180}
       connections={{ anode: "net.MPPT_QD", cathode: "net.MPPT_SW" }}
     />
     {/* Free-wheel Schottky (datasheet D2) */}
     <SS34
-      name="D_BUCK"
+      name="D_BUCK" schX={5} schY={1.6} schOrientation="pos_bottom"
       pcbX={-11}
       pcbY={6.9}
       pcbRotation={180}
@@ -195,18 +195,18 @@ export const MpptCharger = () => (
     />
     {/* 15uH 3A/4A-sat molded inductor (FXL0630-150-M, LCSC C177243) */}
     <FXL0630_150_M
-      name="L_BUCK"
+      name="L_BUCK" schX={6.6} schY={2.8} schOrientation="horizontal"
       pcbX={-2.8}
       pcbY={8} pcbRotation={180}
       connections={{ pin1: "net.MPPT_SW", pin2: "net.MPPT_CSP" }}
     />
     {/* Current sense 68mOhm 1W 1206 -> 1.76A; keep CSP/BAT Kelvin traces short */}
-    <resistor name="R_CS" resistance="68mohm" footprint="1206"
+    <resistor name="R_CS" schX={8.6} schY={2.8} schOrientation="horizontal" resistance="68mohm" footprint="1206"
       supplierPartNumbers={{ jlcpcb: ["C22450694"] }}
       pcbX={0.33} pcbY={1.5} pcbRotation={270}
       connections={{ pin1: "net.MPPT_CSP", pin2: "net.VBAT" }} />
     {/* Output capacitance at BAT: 22uF/25V X5R 1206, Samsung CL31A226KAHNNNE (C12891, JLC basic) */}
-    <capacitor name="C_MPPT_OUT" capacitance="22uF" maxVoltageRating="25V" footprint="1206"
+    <capacitor name="C_MPPT_OUT" schX={10.2} schY={1.8} schOrientation="vertical" capacitance="22uF" maxVoltageRating="25V" footprint="1206"
       supplierPartNumbers={{ jlcpcb: ["C12891"] }}
       pcbX={1.6} pcbY={-2.7} pcbRotation={0}
       connections={{ pin1: "net.VBAT", pin2: "net.GND" }} />

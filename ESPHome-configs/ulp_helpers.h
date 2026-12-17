@@ -6,6 +6,7 @@
 #include <string>
 #include "esphome/core/time.h"
 #include "driver/rtc_io.h"
+#include "esp_ota_ops.h"
 #include "esp_sleep.h"
 #include "esp_system.h"
 
@@ -120,6 +121,24 @@ inline UlpRules ulp_rules(uint8_t mode, uint32_t fails) {
     default: return {0, 0, 0};                           // usage only with the heartbeat
   }
 }
+
+// ---- Thread config only (xiao-esp32c6-thread.yaml) ----
+// Least time between usage reports in each power mode; 0 = usage goes out only with the
+// heartbeat. A report is due once this long has passed since the last one, so the first pulse
+// after a quiet spell goes out at once, as in the WiFi config's batching.
+inline uint32_t report_gap_ms(uint8_t mode, uint32_t normal_ms) {
+  switch (mode) {
+    case MODE_NORMAL: return normal_ms;
+    case MODE_SAVER_15: return 900000;
+    case MODE_SAVER_60: return 3600000;
+    default: return 0;
+  }
+}
+
+// Mark the running firmware invalid and boot the previous one (ESP-IDF app rollback). The
+// device resets at once, without ESPHome's shutdown hooks, so safe_mode can't confirm the image
+// first. Returns only on failure, e.g. no other valid app in the OTA slots.
+inline esp_err_t rollback_firmware() { return esp_ota_mark_app_invalid_rollback_and_reboot(); }
 
 // Human-readable boot / wake reason.
 inline std::string boot_reason(uint32_t ulp_reason, bool ota_reboot) {

@@ -40,7 +40,7 @@ npm run dev
 Run `npm run build` to generate the circuit and `npm run check` to validate source diagnostics.
 
 ## Firmware
-Requires ESPHome ≥ 2026.8.0 with the ESP-IDF framework.
+Requires ESPHome ≥ 2026.12.0 with the ESP-IDF framework.
 
 ```shell
 cd ESPHome-configs

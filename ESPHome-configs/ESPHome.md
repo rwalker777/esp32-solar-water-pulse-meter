@@ -5,6 +5,7 @@ This is the firmware for the solar water-meter carrier board. For the hardware, 
 | File | Purpose |
 |---|---|
 | `xiao-esp32c6.yaml` | ESPHome config for the Seeed XIAO ESP32-C6 |
+| `xiao-esp32c6-thread.yaml` | Alternative C6 config: always connected over Thread as a sleepy end device with light sleep, no deep sleep (see [XIAO ESP32-C6 over Thread](#xiao-esp32-c6-over-thread)) |
 | `ulp/pulse_counter.c` | C6 LP-core program that counts pulses and decides when to wake the main CPU |
 | `qtpy-esp32s3.yaml` | ESPHome config for the Adafruit QT Py ESP32-S3 (see [QT Py ESP32-S3](#qt-py-esp32-s3-ulp-risc-v)) |
 | `ulp_s3/pulse_counter.c` | S3 ULP RISC-V program: same rules, started by each D1 transition like the C6 |
@@ -12,12 +13,13 @@ This is the firmware for the solar water-meter carrier board. For the hardware, 
 | `ulp_riscv_helpers.h` | S3 main-CPU helpers: the same, plus enabling the ULP's pin wake, keeping the RTC IO domain on in deep sleep and ULP-crash detection |
 | `secrets.yaml.example` | Copy to `secrets.yaml` (git-ignored) and fill in |
 
-Build: `esphome run xiao-esp32c6.yaml` (or `qtpy-esp32s3.yaml`). It needs **ESPHome ≥ 2026.8.0** and the default ESP-IDF native toolchain (`esp32_ulp` does not support PlatformIO).
+Build: `esphome run xiao-esp32c6.yaml` (or `qtpy-esp32s3.yaml`). It needs **ESPHome ≥ 2026.12.0** and the default ESP-IDF native toolchain (`esp32_ulp` does not support PlatformIO). The YAML sets `esphome: min_version: 2026.12.0`, so it won't build on an older version.
 - 2026.7.0 adds queued OTA for sleeping devices: the Device Builder flashes the device when it next wakes.
 - 2026.8.0 counts entering deep sleep as a good boot (`safe_mode: boot_is_good_on_shutdown`, default on).
   - Without it, a wake shorter than `boot_is_good_after` (15 s) counts as a failed boot. After `num_attempts` of them the device drops into safe mode, and a fresh OTA is rolled back.
-  - The usage wakes here are only ~5 s, so this matters. The YAML sets `esphome: min_version: 2026.8.0`, so it won't build on an older version.
+  - The usage wakes here are only ~5 s, so this matters.
   - A firmware that crashes before reaching sleep is still counted as a failed boot, so real boot loops are still caught.
+- 2026.11.0 adds automatic light sleep (`power_management`), used while awake (see [Light sleep while awake](#light-sleep-while-awake)). The configs are validated against 2026.12.1.
 
 > **Status: not yet compiled or tested on hardware.** Run `esphome config` and then `esphome compile` first. See [Verify on first build](#verify-on-first-build).
 
@@ -30,27 +32,27 @@ The LP core runs on every pin transition and also every 30 s on its own LP timer
 
 | Power mode | Usage wakes | After connecting |
 |---|---|---|
-| **Normal** | on every pulse | Stays connected, publishing each pulse live, until no pulse has arrived for `next_pulse_wait` (20 s) |
+| **Normal** | on every pulse | Stays connected, publishing each pulse live, until no pulse has arrived for `next_pulse_wait` (3 min) |
 | **Battery Saver (15 min)** | unreported usage, at most every 15 min | Reports and sleeps (`report_awake_time`, 3 s) |
 | **Battery Saver (1 h)** | unreported usage, at most every hour | Reports and sleeps |
 | **Heartbeat Only** | none: usage goes out with the heartbeat | |
 
 - **Heartbeat, in every mode:** every **Heartbeat interval**, aligned to `heartbeat_anchor` (default daily at 16:45). It reports battery, solar, signal and any unreported usage.
-- **In Normal mode, HA gets usage at the right time.** ESPHome sends states with no timestamp, so HA records each value when it arrives. Every pulse arrives within ~5 s (boot and connect, for the first pulse of a flow) or ~0.2 s (while connected), so HA's history and the Energy dashboard put usage in the right minute.
+- **In Normal mode, HA gets usage at the right time.** ESPHome sends states with no timestamp, so HA records each value when it arrives. Every pulse arrives within ~5 s (boot and connect, for the first pulse of a flow) or ~1 s (while connected), so HA's history and the Energy dashboard put usage in the right minute.
 - **Battery-saver batching counts from the last report.** A pulse wakes the device at once if the last report (usage or heartbeat) is at least the batch period old. Otherwise it waits until it is. So after a quiet spell the first pulse is still reported in ~5 s, usage wakes come at most once per period, and the rest of the usage arrives in lumps up to a period late.
 
-Examples on a 1 gal/pulse meter (estimates):
+Examples on a 1 gal/pulse meter (estimates, with light sleep while connected at ~2–4 mA; not yet measured on the board):
 
 | Use | Normal | Battery Saver (15 min) |
 |---|---|---|
-| Hand wash or flush (2 pulses 30 s apart) | live · ~0.45 mAh (2 wakes) | 1st in ~5 s, 2nd ≤15 min · ~0.25 mAh |
-| Shower, 10 min at 2 gpm (a pulse every 30 s) | live · ~4.5 mAh (a wake per pulse) | ≤15 min late · ~0.25 mAh |
-| Sprinklers, 1 h at 7 gpm (a pulse every 8.5 s) | live · ~25 mAh (one connection) | ≤15 min late · ~0.6 mAh |
-| Pool auto-fill, 8 h at 0.1 gpm (a pulse every 10 min) | ~5 s · ~11 mAh | ≤15 min late · ~4 mAh |
+| Hand wash or flush (2 pulses 30 s apart) | live · ~0.25–0.35 mAh (one connection) | 1st in ~5 s, 2nd ≤15 min · ~0.25 mAh |
+| Shower, 10 min at 2 gpm (a pulse every 30 s) | live · ~0.5–1 mAh (one connection) | ≤15 min late · ~0.25 mAh |
+| Sprinklers, 1 h at 7 gpm (a pulse every 8.5 s) | live · ~2–4 mAh (one connection) | ≤15 min late · ~0.6 mAh |
+| Pool auto-fill, 8 h at 0.1 gpm (a pulse every 10 min) | ~5 s · ~11–16 mAh (a wake per pulse) | ≤15 min late · ~4 mAh |
 | No use all day | heartbeat only · ~1.1 mAh/day including the board floor | the same |
 
-- **Typical day in Normal mode** (10 flushes, 2 showers, 1 h of sprinklers): ~40 mAh. A 4P pack (~10 Ah) would last ~8 months of that with no sun at all, and the panel covers it.
-- **The worst case is a fast leak that never stops**, e.g. a running toilet on a 0.1 L/pulse meter (a pulse every 12 s). It keeps the device connected: ~600 mAh/day, until the battery drops into Battery Saver at 10%, about 2 weeks without sun. HA's [leak alerts](#leak--flood-detection-in-ha-not-on-the-device) should catch it long before.
+- **Typical day in Normal mode** (10 flushes, 2 showers, 1 h of sprinklers): ~6–10 mAh (~40 mAh without light sleep). A 4P pack (~10 Ah) would last years of that with no sun at all.
+- **The worst case is a fast leak that never stops**, e.g. a running toilet on a 0.1 L/pulse meter (a pulse every 12 s). It keeps the device connected: ~50–100 mAh/day (~600 without light sleep), so it would take ~3 months without sun to reach Battery Saver at 10%. HA's [leak alerts](#leak--flood-detection-in-ha-not-on-the-device) should catch it long before.
 - **Heartbeat, power-on and reboot wakes** stay up for `awake_time` (30 s after the API connects), for changing settings and a slower sensor read. Pulses during that window are published live, and in Normal mode they start the next-pulse wait too.
 - **Spare solar** (battery full, panel at Voc) keeps it awake anyway, for up to 15 min (see below).
 - **A queued OTA can start on any wake** that connects, usage or heartbeat. ESPHome has no runtime switch to refuse one, and once it starts `on_begin` holds the device awake. No usage is lost:
@@ -92,9 +94,10 @@ The mode is worked out from the MAX17048 reading on every wake (just before slee
 - The mode is kept in flash (`restore_value`), so after a UVLO shutdown the board comes back in the mode it left.
 
 ### Next-pulse wait
-In Normal mode, after each pulse the device stays connected for `next_pulse_wait` (20 s) in case another pulse follows. It isn't a meter setting, and it doesn't affect accuracy: each pulse reaches HA within ~5 s either way. It only decides between staying connected and waking again, so it's set at the break-even between the two:
-- one wake (boot, WiFi, API, report) costs ~125 µAh; staying connected costs ~7 µAh/s (~25 mAh/h);
-- so one wake costs about the same as ~18–20 s connected.
+In Normal mode, after each pulse the device stays connected for `next_pulse_wait` (3 min) in case another pulse follows. It isn't a meter setting, and it doesn't affect accuracy: each pulse reaches HA within ~5 s either way. It only decides between staying connected and waking again, so it's set at the break-even between the two:
+- one wake (boot, WiFi, API, report) costs ~125 µAh;
+- staying connected costs ~0.5–1.1 µAh/s (~2–4 mA) with [light sleep](#light-sleep-while-awake), or ~7 µAh/s (~25 mA) without it;
+- so one wake costs about the same as ~2–4 min connected with light sleep (~20 s without).
 
 Waiting exactly the break-even time after each pulse never costs more than ~2x the best possible choice for any pulse pattern, whatever the meter:
 
@@ -102,10 +105,21 @@ Waiting exactly the break-even time after each pulse never costs more than ~2x t
 |---|---|---|
 | 0.1 L / pulse | ~0.15 s | one connection |
 | 1 L / pulse | ~1.5 s | one connection |
-| 10 L / pulse or 1 gal / pulse | ~6–15 s | one connection; slow flows (pulses > 20 s apart) are a wake per pulse |
-| 10 gal / pulse | ~60 s | a wake per pulse |
+| 10 L / pulse or 1 gal / pulse | ~6–15 s | one connection |
+| 10 gal / pulse | ~60 s | one connection; slow flows (pulses > 3 min apart) are a wake per pulse |
 
-Once the board's currents are measured, set `next_pulse_wait` = (µAh per wake) / (µAh per second connected). A longer wait means fewer reconnects (HA's **Connected** flips less often) but costs more on slow flows.
+Once the board's currents are measured, set `next_pulse_wait` = (µAh per wake) / (µAh per second connected). A longer wait means fewer reconnects (HA's **Connected** flips less often) but costs more on slow flows. **If light sleep isn't engaging** (connected current in the tens of mA), set it back to `"20000"`: at 25 mA a 3 min wait costs ~10x a wake.
+
+### Light sleep while awake
+While awake, the chip goes into automatic light sleep whenever nothing is runnable (`power_management: esp32_power_management`, `enable_light_sleep: true`). WiFi stays associated in power-save mode, so the HA API connection stays open and pulses still go out within ~1 s. It cuts the connected-and-idle current from ~25 mA to an estimated ~2–4 mA. Espressif measures 0.92 mA for a bare C6 app at DTIM 1; ESPHome's loop, lwIP and the API add to that. It doesn't change the connect itself (~3–6 s at ~80–100 mA), so it pays off only while staying connected: long flows, `next_pulse_wait`, heartbeat windows, Prevent Sleep and spare solar.
+
+What the configs do for it:
+- **BLE is off by default** (`esp32_ble: enable_on_boot: false`). `connection_manager` turns it on (`ble.enable`) only when it offers Improv (power-on or reset with WiFi down). A running BLE controller costs power, and unless BLE sleep is configured it holds a power-management lock that blocks light sleep.
+- **`loop_interval` rises to 1 s once HA connects** (`App.set_loop_interval(1000)` in `api: on_client_connected`) and drops back to 16 ms on disconnect. Component loops then run once a second, so the chip can sleep between them; timers and delays (the 200 ms pulse check, LED blinks) still fire on time. It stays at 16 ms while connecting so WiFi and the API connect at full speed.
+- **C6 only: the RF switch and LED pins use `hold_state: true`.** The C6 powers peripherals down in light sleep (`power_down_peripherals`, on by default there), and without a hold an output can lose its level, which here would drop the antenna. A GPIO hold also lasts through deep sleep, so `on_shutdown` releases all three holds last (`gpio_hold_dis`), and deep sleep leaves the pins exactly as it did before. The S3 doesn't power peripherals down in light sleep and has no RF switch.
+- **Light sleep is blocked while USB is connected to a host** (`CONFIG_USJ_NO_AUTO_LS_ON_CONNECTION`). Measure on battery.
+
+> **The ESPHome docs warn against combining `enable_light_sleep` with the `deep_sleep` component:** "Nothing validates the combination, and it has not been tested." At the ESP-IDF level nothing conflicts: `esp_deep_sleep_start()` works with power management on, ESPHome's `deep_sleep` sets its timer wake only as it enters deep sleep, and the ULP wake source that `esp32_ulp` enables can also end a light sleep, but the LP core never fires it while `hp_awake` is set. The warning means nobody has tested the two components together, so this config does that test: see [Verify on first build](#verify-on-first-build). If it misbehaves, remove the `power_management` block and set `next_pulse_wait` back to `"20000"`. Nothing else depends on light sleep.
 
 ### Meter units
 All values are in the meter's own units: `pulse_increment` units per pulse, and **Sync Meter Reading** takes the reading off the meter face. No unit conversion is done.
@@ -261,10 +275,90 @@ Estimates for the XIAO ESP32-C6; measure on the real board.
 | Wake, count, back to sleep, **no WiFi** (~0.5s at ~25mA) | ~3–5 µAh |
 | Staying awake, no WiFi (~20mA) | ~330 µAh/min |
 | WiFi connect + publish (~3–6s at ~80–100mA) | ~100–150 µAh |
-| Staying connected to HA (Normal mode during a flow, WiFi power save on) | ~25 mAh/h (~7 µAh/s) |
+| Staying connected to HA, with light sleep (Normal mode during a flow) | ~2–4 mAh/h (~0.5–1.1 µAh/s), not yet measured |
+| Staying connected to HA, without light sleep (WiFi power save only) | ~25 mAh/h (~7 µAh/s) |
 | LP-core pulse count (C6) | a few nAh per pulse |
 
-Typical day in Normal mode (10 flushes, 2 showers, 1 h of sprinklers): ~40 mAh, against ~1.1 mAh/day (board floor plus heartbeat) with no use. The LP core's 30 s timer runs add only µAh/day. See [When it reports](#when-it-reports) for more examples.
+Typical day in Normal mode (10 flushes, 2 showers, 1 h of sprinklers): ~6–10 mAh with light sleep (~40 mAh without), against ~1.1 mAh/day (board floor plus heartbeat) with no use. The LP core's 30 s timer runs add only µAh/day. See [When it reports](#when-it-reports) for more examples.
+
+## XIAO ESP32-C6 over Thread
+`xiao-esp32c6-thread.yaml` drops WiFi and deep sleep. The device stays attached to a Thread parent as a **Sleepy End Device** (`openthread: device_type: MTD` with a `poll_period`): the 802.15.4 radio is off except for a short data poll every 15 s. Between events the chip is in automatic light sleep (`power_management: esp32_power_management`, `enable_light_sleep: true`). The HA API connection stays open, so a report is one short radio burst rather than a boot and reconnect. It needs **ESPHome ≥ 2026.12.0**.
+
+> **Status: config validated (`esphome config`), not tested on hardware.** OpenThread with light sleep on the C6 is new in ESPHome (power management arrived in 2026.11). An open issue ([esphome#19094](https://github.com/esphome/esphome/issues/19094), 2026.8) reports a C6 abort with hand-enabled light sleep; the component now includes a tick-overflow guard aimed at that kind of crash, but nobody has confirmed it on a C6. Measure the current before deploying.
+
+### Power-saving options compared
+Estimates for the board (41 µA floor in deep sleep). Light-sleep and Thread figures are not measured on this board.
+
+| | Idle day | Typical day (10 flushes, 2 showers, 1 h sprinklers) | Running toilet (0.1 L meter) | Live usage in HA |
+|---|---|---|---|---|
+| WiFi + deep sleep, no light sleep (the WiFi configs before light sleep) | ~1.1 mAh | ~40 mAh | ~600 mAh | ~5 s (boot + connect) |
+| **WiFi + deep sleep + light sleep while awake (`xiao-esp32c6.yaml`)** | **~1.1 mAh** | **~6–10 mAh** | **~50–100 mAh** | **~5 s** |
+| Thread + deep sleep | ~1.1 mAh | ~40 mAh or more | ~600 mAh or more | ~6–10 s, less reliable |
+| **Thread SED + light sleep (`xiao-esp32c6-thread.yaml`)** | **~2.5–10 mAh** | **~3–11 mAh** | **~3–12 mAh** | **~1 s** |
+
+- **Light sleep while awake (WiFi):** now in the WiFi configs. Connected-and-idle drops from ~25 mA to ~2–4 mA, and `next_pulse_wait` rose to its new break-even of 3 min, so most flows are one connection. See [Light sleep while awake](#light-sleep-while-awake) for how it's set up and the untested light sleep / deep sleep combination.
+- **Thread + deep sleep:** no gain.
+  - A cold Thread attach plus SRP registration takes as long as a WiFi connect or longer. Community reports give 6–8 s typical, with ~15% of wakes failing inside 45 s.
+  - The radio draws ~28 mA in receive, plus the CPU.
+  - Before deep sleep, ESPHome clears the SRP registration only on the device, so the border router keeps advertising the device in mDNS for the SRP lease (OpenThread default 2 h). HA's reconnect and the Device Builder's offline→online wake detection both key off mDNS, so neither sees a sleeping device "come back". Expect missed reports and queued OTAs that never fire.
+- **Thread SED + light sleep:** the cost is almost independent of usage. Estimated budget:
+  - C6 light-sleep floor: ~35–55 µA;
+  - wakes for the 1 s loop/pulse check and lwIP timers: ~20–150 µA;
+  - 15 s polls at 10 dBm: ~10–30 µA;
+  - the rest of the board: ~34 µA.
+  - For scale, an nRF52840 doing the same with `keepalive: 5min` measured 17 µA ([esphome#22705](https://github.com/esphome/esphome/pull/22705)). The C6's sleep floor is much higher.
+  - It loses to WiFi + deep sleep on a no-use day. Against the WiFi config with light sleep it wins only on busy days, and on a leak: ~10 instead of ~50–100 mAh/day.
+
+### How it behaves
+- **Counting:** the LP core program is unchanged and counts every pulse. Its wake rules are set to off and `hp_awake` stays 1, so it never wakes the CPU; the CPU reads the count every second.
+- **Reports:** only a usage report is due, never a wake:
+
+  | Power mode | Usage reports | Poll period |
+  |---|---|---|
+  | Normal | the first pulse after a quiet spell within ~1 s, then at most every `report_interval` (5 s) | `poll_period` (15 s) |
+  | Battery Saver (15 min / 1 h) | at most every 15 min / 1 h, counted from the last report | `saver_poll_period` (120 s) |
+  | Heartbeat Only | with the heartbeat | `saver_poll_period` |
+
+  The thresholds and hysteresis are the WiFi config's (`next_power_mode()`). Saver modes save much less here than with WiFi, because a report costs only a radio burst. The mode is re-read with every heartbeat.
+- **Heartbeat:** `publish_all` (battery, solar, CPU temperature, Thread parent RSSI, role, attach attempts and parent changes) every **Heartbeat interval**, default 1 h. It's a plain interval: no anchor, because nothing has to line up with sleep.
+- **HA → device latency:** commands, settings and HA's API pings wait at the parent until the device's next poll, so they take up to 15 s (120 s in the saver modes). HA expects a pong within 300 s (`api: keepalive: 5min`), so keep `saver_poll_period` well under that. Log streaming is laggy for the same reason. **OTA Mode** fixes both while it's on.
+- **No deep sleep component at all:** this avoids the light sleep / deep sleep combination the docs warn about. Flash saves are `on_shutdown`, every minute while the total changes, `ota: on_end` and **Sync Meter Reading**. LP RAM still covers restarts, crashes and watchdog resets.
+- **GPIO outputs** (RF switch power and select, LED) use `hold_state: true`. On the C6, `power_down_peripherals` (on by default) can otherwise drop an output's level during light sleep. Nothing here deep sleeps, so the holds never keep the RF switch powered in deep sleep.
+- **`loop_interval: 1000ms`:** component loops run once a second instead of every 16 ms. Intervals and delays still run on time, and network events still wake the loop at once.
+- **Not in this build:** WiFi, Improv BLE, the WiFi signal and BSSID sensors, the HA time source, connection backoff and spare-solar awake time. None of them has a job when the device never sleeps.
+
+### Provisioning (Thread credentials)
+- **ESPHome has no runtime commissioning for Thread:** there is no Improv, BLE commissioning or Thread joiner. The network credentials (the Active Operational Dataset) are compiled into the firmware from `thread_tlv` in `secrets.yaml`:
+  1. In HA: Settings → Devices & services → **Thread** → Configure → ⓘ on the preferred network → copy **Active dataset TLVs** (a long hex string). It contains the network key: keep it in `secrets.yaml` only (git-ignored).
+  2. Add it to `secrets.yaml` as `thread_tlv` and build.
+- **First boot:** with no dataset in NVS, the device uses the compiled one and stores it. **Later boots** use the NVS copy and ignore the compiled one. To move the device to a different Thread network, rebuild with the new TLV and `force_dataset: true` (deliver it while the old network still works), or erase the flash over USB.
+- **USB is needed only for a blank XIAO.** A board already running `xiao-esp32c6.yaml` can take the Thread firmware as an ordinary queued OTA over WiFi. It reboots onto Thread with the dataset compiled in. The count carries over: the global ids match, so both builds use the same flash records, and the WiFi build's `ota: on_end` saves the total first. **Heartbeat interval** is shared too; the Thread build keeps whatever was set in the WiFi build.
+- **Rollback guard:** after any OTA, if HA hasn't connected within `rollback_timeout` (10 min), the device marks the new firmware invalid and boots the previous one from the other OTA slot (`esp_ota_mark_app_invalid_rollback_and_reboot()`). Typical causes are a wrong dataset, no Thread router in range, or HA unable to route to the Thread network. So a bad WiFi → Thread update falls back to WiFi by itself. It needs the bootloader's app rollback, which ESPHome builds in by default (`enable_ota_rollback`). The WiFi build's log line "Bootloader rollback: ..." confirms it.
+- **Network side:**
+  - A Thread border router that HA knows. Any of these work: the OpenThread Border Router add-on on a ZBT-1/ZBT-2, an Apple or Google border router (share its credentials into HA from the companion app), or an ESPHome C6 border router (experimental since 2026.11).
+  - A **mains-powered Thread router within range of the meter**: a border router, a Thread plug or an ESPHome FTD. The meter only ever attaches as a child.
+  - HA must route IPv6 to the Thread prefix. HA OS accepts the border router's route advertisements; a Docker host may need `accept_ra_rt_info_max_plen=64`.
+  - HA discovers the device through the border router's SRP advertising proxy (`watermeter1.local`).
+
+### OTA over Thread
+- `esphome.ota` doesn't work while `poll_period` is above 0, so the steps are:
+  1. Turn on **OTA Mode** in HA. It reaches the device within one poll and sets the poll period to 0 (radio always on). It also raises logging to `prevent_log_level`.
+  2. Install from the Device Builder. The device is online all the time (its SRP record never lapses), so the install goes straight to OTA rather than being queued.
+  3. OTA Mode turns itself off after `ota_mode_timeout` (15 min) unless an upload is running. With the radio always on, the device draws tens of mA.
+- If you press Install without OTA Mode, the upload fails. Turn it on and install again.
+- The rollback guard covers Thread → Thread updates as well.
+
+### Verify the Thread build
+- [ ] `esphome compile` passes (`openthread.set_poll_period` with a lambda, `esp_ota_mark_app_invalid_rollback_and_reboot`, `api::global_api_server` in lambdas).
+- [ ] **Light sleep engages:** on battery, with USB unplugged, measure the average over 10+ min. Target ~0.1–0.4 mA board total. If it reads tens of mA, something holds a power-management lock: build once with `profiling: true` and print `esp_pm_dump_locks(stdout)` over serial.
+- [ ] Stable for 24 h with light sleep on (no `esp_vApplicationIdleHook` aborts; **Last Boot Reason** stays put).
+- [ ] **Thread Role** is `child`, and **Thread Parent RSSI** is better than about −85 dBm. Raise `thread_tx_power` if it isn't. Check RSSI is the same with the external antenna before and after hours of light sleep (the RF switch pins are held).
+- [ ] Solar Voltage and the MAX17048 read correctly after hours of light sleep (peripheral power-down restores the ADC and I2C).
+- [ ] Pulses: each pulse reaches HA within ~1 s, a fast flow reports every ~5 s, and nothing is missed or doubled.
+- [ ] HA commands arrive within one poll period, and HA doesn't drop the connection over a day (5 min keepalive).
+- [ ] OTA Mode → install works, and OTA Mode times out.
+- [ ] **Rollback guard, on the bench:** OTA a Thread build with a wrong `thread_tlv` onto a board running the WiFi build. After 10 min it should be back on WiFi, with the count intact.
+- [ ] Power modes change the poll period (log line "Power mode: ...", then OpenThread's poll period in the DEBUG log).
 
 ## Other boards
 ### QT Py ESP32-S3 (ULP RISC-V)
@@ -320,7 +414,14 @@ Typical day in Normal mode (10 flushes, 2 showers, 1 h of sprinklers): ~40 mAh, 
 - [ ] A parked magnet (reed held closed) causes no repeated wakes. Check that `ulp_runs` increases by about 2 per pulse.
 - [ ] The `deep_sleep` component leaves the ULP wake source enabled (it's enabled by `esp32_ulp`, `wakeup_from_sleep: true`).
 - [ ] RF switch: GPIO3 low powers it, and GPIO14 selects the antenna (ON = external, as in the previous config).
-- [ ] Normal mode: a steady flow (pulses < 20 s apart) is one wake. The device stays connected, Total Water Usage updates on every pulse, and it sleeps ~20 s after the last pulse. Pulses 30 s apart give one wake per pulse. Measure the connected current and the charge per wake, and set `next_pulse_wait` from them (see [Next-pulse wait](#next-pulse-wait)).
+- [ ] Normal mode: a steady flow (pulses < 3 min apart) is one wake. The device stays connected, Total Water Usage updates on every pulse, and it sleeps ~3 min after the last pulse. Pulses 4 min apart give one wake per pulse. Measure the connected current and the charge per wake, and set `next_pulse_wait` from them (see [Next-pulse wait](#next-pulse-wait)).
+- [ ] **Light sleep** (see [Light sleep while awake](#light-sleep-while-awake)), on battery with USB unplugged:
+  - Connected and idle (Prevent Sleep on, no flow) averages a few mA, not ~25 mA. If it doesn't, something holds a power-management lock: build once with `profiling: true` and print `esp_pm_dump_locks(stdout)` over serial. Until it's fixed, set `next_pulse_wait` back to `"20000"`.
+  - Deep sleep still works with light sleep on: the device enters and leaves it on time (heartbeat at the anchor), pulses still wake it, and the deep-sleep current is unchanged (~41µA, so the released pin holds don't leave the RF switch powered).
+  - The antenna still works after minutes connected in light sleep: WiFi signal is unchanged with the external antenna (C6: the RF switch holds).
+  - A queued OTA still installs on a wake, safe mode never triggers over 15+ wakes, and a fresh OTA isn't rolled back.
+  - Pressing reset with the access point off still offers Improv BLE (BLE now starts only then).
+  - Solar Voltage and the MAX17048 read correctly after a long connected period (C6: peripheral power-down restores the ADC and I2C).
 - [ ] Power modes: **Power Mode** follows the thresholds both ways with the hysteresis, a change is logged, and the mode survives a power cycle.
 - [ ] Do 15+ short usage wakes in a row (tap a pulse, wait 30 s, repeat). The device must **not** enter safe mode, and the Last Wake Reason should never show safe mode.
 - [ ] Connection failures:

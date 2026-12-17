@@ -13,9 +13,11 @@
 # Pulse debounce is fixed at 50 ms in the ULP (20 pulses/s max; see ESPHome.md).
 # Heartbeat and power-on wakes stay up for awake_time. A queued OTA can start on any wake
 # (see ESPHome.md).
-# Requires ESPHome >= 2026.8.0 (min_version): deep sleep counts as a good boot, so short
-# wakes never trip safe mode or OTA rollback; the Device Builder delivers queued OTA updates
-# when the device wakes.
+# While awake and connected the chip light-sleeps between events (power_management), so
+# staying connected through a flow is cheap (see ESPHome.md, "Light sleep while awake").
+# Requires ESPHome >= 2026.12.0 (min_version): light sleep (2026.11); deep sleep counts as a
+# good boot, so short wakes never trip safe mode or OTA rollback; the Device Builder delivers
+# queued OTA updates when the device wakes.
 
 substitutions:
   name: watermeter1
@@ -26,9 +28,10 @@ substitutions:
   decimals: "0"                  # 0 for 1 unit/pulse or more, 1 for 0.1
   meter_unit: gal                # native unit HA needs for device_class water (gal, L, m³, ft³); no conversion is done
   # --- Reporting (power modes: see ESPHome.md) ---
-  next_pulse_wait: "20000"       # ms: Normal mode stays connected until no pulse for this long.
+  next_pulse_wait: "180000"      # ms: Normal mode stays connected until no pulse for this long.
                                  # Not a meter setting: it is ~the break-even between staying
-                                 # connected and waking again (see ESPHome.md, "Next-pulse wait").
+                                 # connected (light sleep) and waking again (see ESPHome.md,
+                                 # "Next-pulse wait"). Without light sleep it would be ~20 s.
   heartbeat_hours: "24"          # default for "Heartbeat interval": 1, 2, 3, 4, 6, 8, 12 or 24
   heartbeat_anchor: "16:45"      # heartbeats land on this time + multiples of the interval
                                  # (24 h: daily at 16:45; 6 h: 04:45, 10:45, 16:45, 22:45).
@@ -43,7 +46,7 @@ substitutions:
 
 esphome:
   name: ${name}
-  min_version: 2026.8.0          # deep sleep = good boot (safe_mode / OTA rollback), sleepy OTA
+  min_version: 2026.12.0         # light sleep; deep sleep = good boot (safe_mode / OTA rollback), sleepy OTA
   friendly_name: ${friendly_name}
   includes:
     - ulp_helpers.h
@@ -95,6 +98,12 @@ esphome:
           id(saved_total) = id(pulse_base) + (int64_t) ulp_pulse_total;
           global_preferences->sync();
       - output.turn_off: board_led
+      # Release the light-sleep holds (hold_state) last, so deep sleep leaves the RF switch
+      # and LED pins exactly as before (a hold would otherwise last through deep sleep).
+      - lambda: |-
+          gpio_hold_dis(GPIO_NUM_3);
+          gpio_hold_dis(GPIO_NUM_14);
+          gpio_hold_dis(GPIO_NUM_15);
 
 esp32:
   board: seeed_xiao_esp32c6
@@ -102,9 +111,16 @@ esp32:
   framework:
     type: esp-idf                 # esp32_ulp needs ESP-IDF with the native toolchain
 
+# Automatic light sleep whenever no task is runnable (see ESPHome.md, "Light sleep while awake").
+# The docs warn that combining it with deep_sleep is untested: check the list in ESPHome.md.
+# Blocked while USB is connected to a host, so measure on battery.
+power_management:
+  - platform: esp32_power_management
+    enable_light_sleep: true
+
 safe_mode:
   boot_is_good_after: 15s
-  # Usage wakes are shorter than this; fine because min_version 2026.8.0 counts an orderly
+  # Usage wakes are shorter than this; fine because ESPHome >= 2026.8.0 counts an orderly
   # deep sleep as a good boot (boot_is_good_on_shutdown, default true).
 
 logger:
@@ -115,11 +131,17 @@ api:
   encryption:
     key: !secret api_encryption
   on_client_connected:
+    # Run component loops once a second while connected, so the chip can light sleep between
+    # them (timers and delays still fire on time). The 16 ms default stays while connecting,
+    # so WiFi and the API connect at full speed.
+    - lambda: App.set_loop_interval(1000);
     - logger.log: "HA Connected!!"
     - logger.log:
         format: "BOOT REASON: %s"
         args: ['id(wake_reason_str).c_str()']
     - script.execute: publish_all
+  on_client_disconnected:
+    - lambda: App.set_loop_interval(16);
 
 ota:
   - platform: esphome
@@ -137,6 +159,11 @@ ota:
             id(saved_total) = id(pulse_base) + (int64_t) ulp_pulse_total;
             global_preferences->sync();
         - logger.log: "OTA finished: total saved to flash, rebooting."
+
+# BLE is off unless connection_manager offers Improv (power-on / reset with WiFi down): a
+# running BLE controller costs power and can block light sleep.
+esp32_ble:
+  enable_on_boot: false
 
 improv_ble:
   authorizer: none
@@ -228,6 +255,7 @@ output:
       number: GPIO15
       ignore_strapping_warning: true
       inverted: true
+      hold_state: true            # keep the level through light sleep (released in on_shutdown)
 
 number:
   - platform: template
@@ -264,8 +292,12 @@ select:
     initial_option: "${heartbeat_hours} h"
 
 switch:
+  # hold_state: the C6 powers peripherals down in light sleep; without a hold the RF switch
+  # could lose its level and drop WiFi. The holds are released in on_shutdown (deep sleep).
   - platform: gpio
-    pin: GPIO14
+    pin:
+      number: GPIO14
+      hold_state: true
     id: antenna_select
     name: "External Antenna Mode"
     internal: true
@@ -275,6 +307,7 @@ switch:
     pin:
       number: GPIO3
       inverted: true
+      hold_state: true
     id: antenna_power
     name: "RF Switch Power"
     internal: true
@@ -592,6 +625,7 @@ script:
                   - logger.log:
                       level: ERROR
                       format: "WiFi not connecting after power-on/reset: Improv BLE setup for 3 minutes."
+                  - ble.enable:
                   - output.turn_on: board_led
                   - wait_until:
                       condition: api.connected

@@ -13,7 +13,7 @@ This is the firmware for the solar water-meter carrier board. For the hardware, 
 | `ulp_riscv_helpers.h` | S3 main-CPU helpers: the same, plus enabling the ULP's pin wake, keeping the RTC IO domain on in deep sleep and ULP-crash detection |
 | `secrets.yaml.example` | Copy to `secrets.yaml` (git-ignored) and fill in |
 
-Build: `esphome run xiao-esp32c6.yaml` (or `qtpy-esp32s3.yaml`). It needs **ESPHome ≥ 2026.12.0** and the default ESP-IDF native toolchain (`esp32_ulp` does not support PlatformIO). The YAML sets `esphome: min_version: 2026.12.0`, so it won't build on an older version.
+Build: `esphome run xiao-esp32c6.yaml` (or `qtpy-esp32s3.yaml`), or pull a config in from a local YAML (see [Use a config straight from GitHub](#use-a-config-straight-from-github)). It needs **ESPHome ≥ 2026.12.0** and the default ESP-IDF native toolchain (`esp32_ulp` does not support PlatformIO). The YAML sets `esphome: min_version: 2026.12.0`, so it won't build on an older version.
 - 2026.7.0 adds queued OTA for sleeping devices: the Device Builder flashes the device when it next wakes.
 - 2026.8.0 counts entering deep sleep as a good boot (`safe_mode: boot_is_good_on_shutdown`, default on).
   - Without it, a wake shorter than `boot_is_good_after` (15 s) counts as a failed boot. After `num_attempts` of them the device drops into safe mode, and a fresh OTA is rolled back.
@@ -22,6 +22,67 @@ Build: `esphome run xiao-esp32c6.yaml` (or `qtpy-esp32s3.yaml`). It needs **ESPH
 - 2026.11.0 adds automatic light sleep (`power_management`), used while awake (see [Light sleep while awake](#light-sleep-while-awake)). The configs are validated against 2026.12.1.
 
 > **Status: not yet compiled or tested on hardware.** Run `esphome config` and then `esphome compile` first. See [Verify on first build](#verify-on-first-build).
+
+## Use a config straight from GitHub
+You don't need a copy of this repo to build. A short local YAML can pull a config in as a [remote package](https://esphome.io/components/packages/). ESPHome downloads the whole repo, so it finds `ulp_helpers.h` and the `ulp/` sources by itself.
+
+Save this in your ESPHome config folder, e.g. as `watermeter1.yaml`:
+
+```yaml
+substitutions:
+  name: watermeter1
+  friendly_name: WaterMeter1
+  # Meter
+  pulse_increment: "1"      # meter units per pulse
+  decimals: "0"
+  meter_unit: gal
+
+packages:
+  water_meter:
+    url: https://github.com/rwalker777/esp32-solar-water-pulse-meter
+    ref: main
+    files:
+      - ESPHome-configs/xiao-esp32c6-thread.yaml
+    refresh: 1d             # how often to check GitHub for changes
+```
+
+| Board / radio | `files:` entry | Needed in your local `secrets.yaml` |
+|---|---|---|
+| XIAO ESP32-C6, Thread | `ESPHome-configs/xiao-esp32c6-thread.yaml` | `api_encryption`, `thread_tlv` (see [Provisioning](#provisioning-thread-credentials)) |
+| XIAO ESP32-C6, WiFi | `ESPHome-configs/xiao-esp32c6.yaml` | `api_encryption`, `wifi_ssid`, `wifi_password` |
+| QT Py ESP32-S3, WiFi | `ESPHome-configs/qtpy-esp32s3.yaml` | `api_encryption`, `wifi_ssid`, `wifi_password` |
+
+- **Settings:** your local `substitutions:` override the ones at the top of the GitHub file. Add only the ones you want to change.
+- **Updates:** ESPHome picks up changes to `main` the next time you build, at most once per `refresh`. Use `refresh: 0s` to check on every build. For a deployed meter, set `ref:` to a tag or commit so a later change can't alter its firmware.
+
+### Optional: add an external I2C sensor
+For a sensor on `J_I2C_1` / `J_I2C_2`, add this below the `packages:` block in the same local file. The example is an AHT20 / AHT30 temperature and humidity sensor:
+
+```yaml
+sensor:
+  - platform: aht10
+    variant: AHT20
+    i2c_id: bus_a             # the carrier's I2C bus, already set up by the package
+    id: enclosure_sensor
+    update_interval: never    # read only with each full report (below)
+    temperature:
+      name: "Enclosure Temperature"
+      entity_category: diagnostic
+    humidity:
+      name: "Enclosure Humidity"
+      entity_category: diagnostic
+
+script:
+  - id: !extend publish_all   # add the sensor to the package's report
+    then:
+      - component.update: enclosure_sensor
+```
+
+- **How it merges:** the `sensor:` entry is added to the package's own sensors, and `!extend` adds the reading to the end of `publish_all`. Don't add another `i2c:` block.
+- **When it reads:** each time HA connects, then with each heartbeat (Thread build) or every minute while the device stays connected (WiFi builds). Keep `update_interval: never`: a timer would wake the Thread build from light sleep, and the WiFi builds are normally asleep between reports.
+- **Other sensors:** replace the `sensor:` entry with the platform for your sensor, and keep `i2c_id`, `id` and `update_interval: never`. For an SHT40 / SHT45, use `platform: sht4x` and remove `variant:`. Any address except 0x36 (the on-board MAX17048) is free.
+- **Slow sensors:** a WiFi usage wake stays up only about 3 s after HA connects (`report_awake_time`), so a reading must finish within that time.
+- **Hardware:** use 3.3 V modules only, and remove the module's power LED: it would draw far more than the rest of the board asleep. Pin order and sensor comparison: [SPEC.md, "I2C Peripherals"](../SPEC.md#i2c-peripherals).
 
 ## How the XIAO ESP32-C6 config works
 
@@ -197,7 +258,7 @@ So the count is protected in two layers:
 | Solar Charger State | Derived from the panel voltage. See the [solar charger state table](#solar-charger-state-from-the-adc). |
 | Last Wake Reason (`Usage`, `Batched Usage`, `Heartbeat`, `Power On` ...), WiFi signal, CPU temperature, IP, BSSID, Connected | Diagnostics |
 
-The AHT20 enclosure sensor from the previous board is included, commented out, for the I2C headers. The INA3221 is replaced by the on-board MAX17048 and solar ADC.
+The AHT20 enclosure sensor from the previous board is included, commented out, for the I2C headers. If you build from GitHub, add it in your local YAML instead (see [Optional: add an external I2C sensor](#optional-add-an-external-i2c-sensor)). The INA3221 is replaced by the on-board MAX17048 and solar ADC.
 
 ## Home Assistant setup
 ### Flow rate

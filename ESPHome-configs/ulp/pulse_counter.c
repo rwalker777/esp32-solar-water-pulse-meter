@@ -69,6 +69,10 @@ uint32_t last_level = 1;              /* last confirmed pin level; main CPU seed
 uint32_t ulp_runs = 0;                /* diagnostics: LP-core runs (pin + timer) */
 uint32_t hp_conn_fails = 0;           /* main-CPU scratch: consecutive failed connects (survives deep sleep) */
 
+/* The linker drops globals this program never uses (--gc-sections), and then ESP-IDF exports
+   no ulp_<name> for them. A volatile read in main() keeps the ones only the main CPU uses. */
+#define KEEP_SHARED(var) ((void) *(volatile uint32_t *) &(var))
+
 /* ---- Private state (not shared) ---- */
 static uint64_t last_pulse_tick = 0;
 static bool have_last_pulse = false;
@@ -130,6 +134,9 @@ static void evaluate(uint64_t now)
 
 int main(void)
 {
+    KEEP_SHARED(magic);
+    KEEP_SHARED(hp_conn_fails);
+
     ulp_runs++;
     ulp_lp_core_delay_us(SETTLE_US);
     uint64_t now = ulp_lp_core_lp_timer_get_cycle_count();

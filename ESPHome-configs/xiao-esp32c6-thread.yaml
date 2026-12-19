@@ -628,17 +628,18 @@ script:
   - id: boot_blinker
     mode: single
     then:
-      - repeat:
-          count: 360              # x 0.5 s
+      # Not a repeat with an if inside: once HA connects, the passes left run without a delay, each
+      # nested in the last, and overflow the stack (crash on boot).
+      - while:
+          condition:
+            and:
+              - not: api.connected
+              - lambda: return millis() < 180000;
           then:
-            - if:
-                condition:
-                  not: api.connected
-                then:
-                  - output.turn_on: board_led
-                  - delay: 250ms
-                  - output.turn_off: board_led
-                  - delay: 250ms
+            - output.turn_on: board_led
+            - delay: 250ms
+            - output.turn_off: board_led
+            - delay: 250ms
 
   - id: ota_blinker
     mode: single

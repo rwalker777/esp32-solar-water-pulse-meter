@@ -442,8 +442,9 @@ interval:
           id(last_published_ulp) = t;
           id(last_publish_ms) = millis();
 
-  # OTA: an upload can't run at one exchange per poll, so keep the radio on from the moment a
-  # client connects to the OTA port until 2 min after the last one (the uploader retries).
+  # OTA: an upload can't run at one exchange per poll, and on_begin only fires after several
+  # exchanges. So look for a client on the OTA port (a memory check, no radio use) and keep the
+  # radio on until 2 min after the last one (the uploader retries).
   - interval: 1s
     then:
       - lambda: |-

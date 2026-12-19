@@ -34,8 +34,9 @@ substitutions:
   # this long. Reports FROM the device go out at once and don't wait for a poll.
   poll_period: "15000"           # ms: Normal mode. Shorter = faster commands, more battery. Keep it
                                  # under 20 s: an OTA upload gives each connection try that long.
-  saver_poll_period: "120000"    # ms: battery-saver modes. Keep well under 300000 (see api_keepalive).
-  thread_tx_power: 10dBm         # raise toward 20dBm if Parent RSSI is below about -85 dBm
+  saver_poll_period: "120000"    # ms: battery-saver modes, only while HA is connected (HA can't connect
+                                 # through polls this slow). Keep well under 300000 (see api_keepalive).
+  thread_tx_power: 20dBm         # lower towards 10dBm if Parent RSSI is better than -60 dBm
   # API keepalive: a check that the HA connection still works. It doesn't send sensor reports and
   # isn't a Thread setting. After this long without hearing from HA, the device pings it; with no
   # answer for another 5 min it drops the connection, so HA can reconnect. The answer waits for a
@@ -93,7 +94,8 @@ esphome:
         - logger.log:
             format: "BOOT REASON (Local): %s, power mode: %s"
             args: ['id(wake_reason_str).c_str()', 'water_meter::power_mode_name(id(power_mode))']
-        - script.execute: apply_poll_period
+        - script.execute: apply_poll_period   # radio always on at first: boot_radio starts true
+        - script.execute: boot_radio_window
         - script.execute: boot_blinker
         - script.execute: rollback_guard
 
@@ -144,6 +146,9 @@ api:
   on_client_connected:
     - logger.log: "HA Connected!!"
     - script.execute: publish_all
+    - script.execute: allow_saver_poll
+  on_client_disconnected:
+    - script.execute: block_saver_poll
 
 ota:
   - platform: esphome
@@ -210,6 +215,12 @@ globals:
     initial_value: "false"
   # This build only:
   - id: after_ota                 # this boot follows an OTA (arms the rollback guard)
+    type: bool
+    initial_value: "false"
+  - id: boot_radio                # radio always on (poll period 0) while connecting after a boot
+    type: bool
+    initial_value: "true"
+  - id: saver_poll_ok             # HA is connected and has loaded the entities: slow polls are safe
     type: bool
     initial_value: "false"
   - id: ota_radio                 # radio always on (poll period 0) for an OTA
@@ -462,6 +473,9 @@ interval:
           condition: api.connected
           then:
             - script.execute: publish_all
+      # ESPHome skips a poll-period change if the Thread stack is busy at that moment. Repeat it, so
+      # the radio can't be left always on. No effect when nothing changed.
+      - script.execute: apply_poll_period
 
 script:
   - id: publish_all
@@ -500,14 +514,62 @@ script:
           }
       - component.update: power_mode_text
 
-  # Poll period: 0 (radio always on) during an OTA, else from the power mode.
+  # Poll period: 0 (radio always on) after a boot or during an OTA, else from the power mode.
+  # Without HA it is poll_period in every mode: HA gives up on a connection step after 30-60 s, so
+  # at saver_poll_period it could never reconnect.
   - id: apply_poll_period
     mode: queued
     then:
       - openthread.set_poll_period:
           poll_period: !lambda |-
-            if (id(ota_radio)) return 0;
-            return id(power_mode) == water_meter::MODE_NORMAL ? ${poll_period} : ${saver_poll_period};
+            if (id(boot_radio) || id(ota_radio)) return 0;
+            if (id(power_mode) == water_meter::MODE_NORMAL || !id(saver_poll_ok)) return ${poll_period};
+            return ${saver_poll_period};
+
+  # 2 min after HA connects, so it can load the entities at poll_period first.
+  - id: allow_saver_poll
+    mode: restart
+    then:
+      - delay: 2min
+      - if:
+          condition: api.connected
+          then:
+            - globals.set:
+                id: saver_poll_ok
+                value: "true"
+            - script.execute: apply_poll_period
+
+  # The 1 s lets ESPHome drop the client first; another client may still be connected.
+  - id: block_saver_poll
+    mode: restart
+    then:
+      - delay: 1s
+      - if:
+          condition:
+            not: api.connected
+          then:
+            - script.stop: allow_saver_poll
+            - globals.set:
+                id: saver_poll_ok
+                value: "false"
+            - script.execute: apply_poll_period
+
+  # End of the always-on radio after a boot. The 30 s let HA load the entities and states, which
+  # takes several more exchanges after it connects.
+  - id: boot_radio_window
+    mode: single
+    then:
+      - wait_until:
+          condition: api.connected
+          timeout: 2min
+      - if:
+          condition: api.connected
+          then:
+            - delay: 30s
+      - globals.set:
+          id: boot_radio
+          value: "false"
+      - script.execute: apply_poll_period
 
   # Radio on for an OTA, except in the last power mode (VCELL < 3.40 V, close to the 3.30 V
   # cut-off). ESPHome can't refuse an upload, but at one exchange per 120 s poll it times out
@@ -567,20 +629,16 @@ script:
     mode: single
     then:
       - repeat:
-          count: 120              # x 1.5 s
+          count: 360              # x 0.5 s
           then:
             - if:
                 condition:
                   not: api.connected
                 then:
                   - output.turn_on: board_led
-                  - delay: 100ms
+                  - delay: 250ms
                   - output.turn_off: board_led
-                  - delay: 100ms
-                  - output.turn_on: board_led
-                  - delay: 100ms
-                  - output.turn_off: board_led
-                  - delay: 1100ms
+                  - delay: 250ms
 
   - id: ota_blinker
     mode: single

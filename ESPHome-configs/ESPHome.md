@@ -79,7 +79,7 @@ script:
 ```
 
 - **How it merges:** the `sensor:` entry is added to the package's own sensors, and `!extend` adds the reading to the end of `publish_all`. Don't add another `i2c:` block.
-- **When it reads:** each time HA connects, then with each heartbeat (Thread build) or every minute while the device stays connected (WiFi builds). Keep `update_interval: never`: a timer would wake the Thread build from light sleep, and the WiFi builds are normally asleep between reports.
+- **When it reads:** each time HA connects, then every 15 min (Thread build, `telemetry_interval`) or every minute while the device stays connected (WiFi builds). Keep `update_interval: never`: a timer would wake the Thread build from light sleep, and the WiFi builds are normally asleep between reports.
 - **Other sensors:** replace the `sensor:` entry with the platform for your sensor, and keep `i2c_id`, `id` and `update_interval: never`. For an SHT40 / SHT45, use `platform: sht4x` and remove `variant:`. Any address except 0x36 (the on-board MAX17048) is free.
 - **Slow sensors:** a WiFi usage wake stays up only about 3 s after HA connects (`report_awake_time`), so a reading must finish within that time.
 - **Hardware:** use 3.3 V modules only, and remove the module's power LED: it would draw far more than the rest of the board asleep. Pin order and sensor comparison: [SPEC.md, "I2C Peripherals"](../SPEC.md#i2c-peripherals).
@@ -249,7 +249,7 @@ So the count is protected in two layers:
 |---|---|
 | Total Water Usage | Meter reading in `meter_unit`. `device_class: water`, `total_increasing`, so it works with the HA Energy dashboard and `utility_meter`. |
 | Sync Meter Reading | Enter the reading from the meter face. It's stored as a pulse count, so 0.1-unit meters don't drift. |
-| Heartbeat interval | Heartbeat (config; select 1, 2, 3, 4, 6, 8, 12 or 24 h) |
+| Heartbeat interval (WiFi builds only) | Heartbeat (config; select 1, 2, 3, 4, 6, 8, 12 or 24 h) |
 | Prevent Sleep | Holds the device awake (OTA, settings). Logging switches to `prevent_log_level` while it's on. |
 | Power Mode | Normal / Battery Saver (15 min) / Battery Saver (1 h) / Heartbeat Only. See [Power modes](#power-modes). |
 | Battery Voltage / Level / Charge Rate | MAX17048. Left in its automatic hibernate (~3µA), **not** `max17048.sleep_mode`, so it keeps tracking solar charge while the ESP32 sleeps. |
@@ -377,12 +377,13 @@ Estimates for the board (41 µA floor in deep sleep). Light-sleep and Thread fig
   | Power mode | Usage reports | Poll period |
   |---|---|---|
   | Normal | the first pulse after a quiet spell within ~1 s, then at most every `report_interval` (5 s) | `poll_period` (15 s) |
-  | Battery Saver (15 min / 1 h) | at most every 15 min / 1 h, counted from the last report | `saver_poll_period` (120 s) |
-  | Heartbeat Only | with the heartbeat | `saver_poll_period` |
+  | Battery Saver (15 min / 1 h), Heartbeat Only | with the telemetry, every `telemetry_interval` (15 min) | `saver_poll_period` (120 s) |
 
-  The thresholds and hysteresis are the WiFi config's (`next_power_mode()`). Saver modes save much less here than with WiFi, because a report costs only a radio burst. The mode is re-read with every heartbeat.
-- **Heartbeat:** `publish_all` (battery, solar, CPU temperature, Thread parent RSSI, role, attach attempts and parent changes) every **Heartbeat interval**, default 1 h. It's a plain interval: no anchor, because nothing has to line up with sleep.
-- **HA → device latency:** commands, settings and HA's API pings wait at the parent until the device's next poll, so they take up to 15 s (120 s in the saver modes). HA expects a pong within 300 s (`api: keepalive: 5min`), so keep `saver_poll_period` well under that. Log streaming is laggy for the same reason. **OTA Mode** fixes both while it's on.
+  The thresholds and hysteresis are the WiFi config's (`next_power_mode()`). Saver modes save much less here than with WiFi, because a report costs only a radio burst. So all of them report every 15 min here, whatever their names say (the names are shared with the WiFi configs). The mode is re-checked with every telemetry report.
+- **Telemetry:** `publish_all` (battery, solar, CPU temperature, Thread parent RSSI, role, attach attempts, parent changes and the water total) every `telemetry_interval`, fixed at 15 min in every power mode, and each time a client connects. There is no **Heartbeat interval** setting as in the WiFi builds: the device is always connected, so nothing has to prove it's alive. Estimated cost: ~0.3 mAh/day (not measured).
+- **HA → device latency:** anything sent to the device (commands, settings, ping answers) waits at the parent until the device's next poll, so it takes up to 15 s (120 s in the saver modes). Reports from the device don't wait for a poll.
+- **API keepalive (`api_keepalive`, 5 min):** a check that the HA connection still works, not a reporting or Thread setting. After 5 min without hearing from HA, the device pings it; with no answer for another 5 min it drops the connection, so HA can reconnect. The answer waits for a poll, so keep `saver_poll_period` well under 5 min.
+- **Log streaming** can lag for the same reason. For bench work, set `poll_period: "0"` (radio always on) and `log_level: DEBUG` in your local YAML, and remove both before deploying.
 - **No deep sleep component at all:** this avoids the light sleep / deep sleep combination the docs warn about. Flash saves are `on_shutdown`, every minute while the total changes, `ota: on_end` and **Sync Meter Reading**. LP RAM still covers restarts, crashes and watchdog resets.
 - **GPIO outputs** (RF switch power and select, LED) use `hold_state: true`. On the C6, `power_down_peripherals` (on by default) can otherwise drop an output's level during light sleep. Nothing here deep sleeps, so the holds never keep the RF switch powered in deep sleep.
 - **`loop_interval: 1000ms`:** component loops run once a second instead of every 16 ms. Intervals and delays still run on time, and network events still wake the loop at once.
@@ -393,7 +394,7 @@ Estimates for the board (41 µA floor in deep sleep). Light-sleep and Thread fig
   1. In HA: Settings → Devices & services → **Thread** → Configure → ⓘ on the preferred network → copy **Active dataset TLVs** (a long hex string). It contains the network key: keep it in `secrets.yaml` only (git-ignored).
   2. Add it to `secrets.yaml` as `thread_tlv` and build.
 - **First boot:** with no dataset in NVS, the device uses the compiled one and stores it. **Later boots** use the NVS copy and ignore the compiled one. To move the device to a different Thread network, rebuild with the new TLV and `force_dataset: true` (deliver it while the old network still works), or erase the flash over USB.
-- **USB is needed only for a blank XIAO.** A board already running `xiao-esp32c6.yaml` can take the Thread firmware as an ordinary queued OTA over WiFi. It reboots onto Thread with the dataset compiled in. The count carries over: the global ids match, so both builds use the same flash records, and the WiFi build's `ota: on_end` saves the total first. **Heartbeat interval** is shared too; the Thread build keeps whatever was set in the WiFi build.
+- **USB is needed only for a blank XIAO.** A board already running `xiao-esp32c6.yaml` can take the Thread firmware as an ordinary queued OTA over WiFi. It reboots onto Thread with the dataset compiled in. The count carries over: the global ids match, so both builds use the same flash records, and the WiFi build's `ota: on_end` saves the total first.
 - **Rollback guard:** after any OTA, if HA hasn't connected within `rollback_timeout` (10 min), the device marks the new firmware invalid and boots the previous one from the other OTA slot (`esp_ota_mark_app_invalid_rollback_and_reboot()`). Typical causes are a wrong dataset, no Thread router in range, or HA unable to route to the Thread network. So a bad WiFi → Thread update falls back to WiFi by itself. It needs the bootloader's app rollback, which ESPHome builds in by default (`enable_ota_rollback`). The WiFi build's log line "Bootloader rollback: ..." confirms it.
 - **Network side:**
   - A Thread border router that HA knows. Any of these work: the OpenThread Border Router add-on on a ZBT-1/ZBT-2, an Apple or Google border router (share its credentials into HA from the companion app), or an ESPHome C6 border router (experimental since 2026.11).
@@ -402,11 +403,11 @@ Estimates for the board (41 µA floor in deep sleep). Light-sleep and Thread fig
   - HA discovers the device through the border router's SRP advertising proxy (`watermeter1.local`).
 
 ### OTA over Thread
-- `esphome.ota` doesn't work while `poll_period` is above 0, so the steps are:
-  1. Turn on **OTA Mode** in HA. It reaches the device within one poll and sets the poll period to 0 (radio always on). It also raises logging to `prevent_log_level`.
-  2. Install from the Device Builder. The device is online all the time (its SRP record never lapses), so the install goes straight to OTA rather than being queued.
-  3. OTA Mode turns itself off after `ota_mode_timeout` (15 min) unless an upload is running. With the radio always on, the device draws tens of mA.
-- If you press Install without OTA Mode, the upload fails. Turn it on and install again.
+- **Just install** from HA or the Device Builder. There is nothing to turn on first. Expect up to 15 s before the upload starts.
+- **How it works:** ESPHome's docs say OTA doesn't work while `poll_period` is above 0, because each exchange would wait for a poll. So the device checks once a second for a client on the OTA port (3232). At the upload's first packet it sets the poll period to 0 (radio always on), and the rest runs at full speed. It goes back to polling 2 min after the last OTA connection, or on the reboot into the new firmware.
+- **Why the first packet gets through:** the uploader waits 20 s for a connection, longer than the 15 s poll, and tries at least 5 times. Keep `poll_period` under 20 s.
+- **In the Battery Saver modes** the poll is 120 s, so the first tries usually time out. A later one may get through because the radio stays on for 2 min after the first packet arrives. If it fails, install again straight away, or let the battery charge first.
+- **Blocked when the battery is critical** (**Power Mode** = `Heartbeat Only`, below 3.40 V). The device leaves the radio on its 120 s poll, so the upload times out before it starts, and the device logs "OTA blocked: battery critical". It works again once the cell is back at 3.50 V. A flash over USB is never blocked. OTA stays allowed at a merely low battery, because the update may be the fix for a drain.
 - The rollback guard covers Thread → Thread updates as well.
 
 ### Verify the Thread build
@@ -417,7 +418,8 @@ Estimates for the board (41 µA floor in deep sleep). Light-sleep and Thread fig
 - [ ] Solar Voltage and the MAX17048 read correctly after hours of light sleep (peripheral power-down restores the ADC and I2C).
 - [ ] Pulses: each pulse reaches HA within ~1 s, a fast flow reports every ~5 s, and nothing is missed or doubled.
 - [ ] HA commands arrive within one poll period, and HA doesn't drop the connection over a day (5 min keepalive).
-- [ ] OTA Mode → install works, and OTA Mode times out.
+- [ ] Install works with nothing turned on first (log: "OTA client connected: radio always on"). After a cancelled upload the radio goes back to polling within ~2 min.
+- [ ] With the cell below 3.40 V (**Power Mode** = `Heartbeat Only`), an install fails without starting and the meter keeps counting.
 - [ ] **Rollback guard, on the bench:** OTA a Thread build with a wrong `thread_tlv` onto a board running the WiFi build. After 10 min it should be back on WiFi, with the count intact.
 - [ ] Power modes change the poll period (log line "Power mode: ...", then OpenThread's poll period in the DEBUG log).
 

@@ -4,11 +4,13 @@
 #include <cmath>
 #include <cstdio>
 #include <string>
+#include "esphome/core/helpers.h"
 #include "esphome/core/time.h"
 #include "driver/rtc_io.h"
 #include "esp_ota_ops.h"
 #include "esp_sleep.h"
 #include "esp_system.h"
+#include "lwip/priv/tcp_priv.h"
 
 namespace water_meter {
 
@@ -124,8 +126,9 @@ inline UlpRules ulp_rules(uint8_t mode, uint32_t fails) {
 
 // ---- Thread config only (xiao-esp32c6-thread.yaml) ----
 // Least time between usage reports in each power mode; 0 = usage goes out only with the
-// heartbeat. A report is due once this long has passed since the last one, so the first pulse
-// after a quiet spell goes out at once, as in the WiFi config's batching.
+// telemetry report (telemetry_interval), which also restarts this clock. A report is due
+// once this long has passed since the last one, so in Normal mode the first pulse after a
+// quiet spell goes out at once.
 inline uint32_t report_gap_ms(uint8_t mode, uint32_t normal_ms) {
   switch (mode) {
     case MODE_NORMAL: return normal_ms;
@@ -133,6 +136,16 @@ inline uint32_t report_gap_ms(uint8_t mode, uint32_t normal_ms) {
     case MODE_SAVER_60: return 3600000;
     default: return 0;
   }
+}
+
+// True while any TCP client is connected, or connecting, to this local port. Used to spot an OTA
+// upload at its first packet, long before ESPHome's ota on_begin.
+inline bool tcp_client_on_port(uint16_t port) {
+  esphome::LwIPLock lock;
+  for (struct tcp_pcb *pcb = tcp_active_pcbs; pcb != nullptr; pcb = pcb->next) {
+    if (pcb->local_port == port) return true;
+  }
+  return false;
 }
 
 // Mark the running firmware invalid and boot the previous one (ESP-IDF app rollback). The

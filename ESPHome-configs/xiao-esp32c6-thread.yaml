@@ -11,7 +11,7 @@
 # The LP core (ulp/pulse_counter.c, unchanged) still counts every pulse; here it never wakes the CPU.
 # Power modes keep the WiFi config's thresholds. Here they batch reports and lengthen the poll.
 # HA -> device traffic (commands, pings, OTA) waits for the next poll: up to the poll period.
-# OTA: turn on "OTA Mode" first (radio always on), then install. See ESPHome.md.
+# OTA: just install. The radio turns always-on by itself when an upload connects. See ESPHome.md.
 # Thread credentials: thread_tlv in secrets.yaml, compiled in (see ESPHome.md, "Provisioning").
 # Requires ESPHome >= 2026.12.0: power_management light sleep (2026.11), sleepy-device fixes and
 # api keepalive (2026.12).
@@ -27,18 +27,25 @@ substitutions:
   meter_unit: gal
   # --- Reporting ---
   report_interval: "5000"        # ms: Normal mode, least time between usage reports during a flow
-  heartbeat_hours: "1"           # default for "Heartbeat interval" (battery, solar, signal): cheap here
+  telemetry_interval: 15min      # battery, solar, signal and the water total, in every power mode
   # --- Thread ---
-  poll_period: "15000"           # ms: Normal-mode data poll. Sets HA -> device latency; costs ~µA.
-  saver_poll_period: "120000"    # ms: battery-saver modes. Keep well under 300 s (the API pong timeout).
+  # Poll period: how often the sleeping radio wakes to ask its Thread parent "anything for me?".
+  # It only delays traffic TO the device (HA commands, settings, the start of an OTA), by up to
+  # this long. Reports FROM the device go out at once and don't wait for a poll.
+  poll_period: "15000"           # ms: Normal mode. Shorter = faster commands, more battery. Keep it
+                                 # under 20 s: an OTA upload gives each connection try that long.
+  saver_poll_period: "120000"    # ms: battery-saver modes. Keep well under 300000 (see api_keepalive).
   thread_tx_power: 10dBm         # raise toward 20dBm if Parent RSSI is below about -85 dBm
-  api_keepalive: 5min            # HA pings this often (each one waits for a poll)
-  ota_mode_timeout: 15min        # OTA Mode turns itself off after this
+  # API keepalive: a check that the HA connection still works. It doesn't send sensor reports and
+  # isn't a Thread setting. After this long without hearing from HA, the device pings it; with no
+  # answer for another 5 min it drops the connection, so HA can reconnect. The answer waits for a
+  # poll, which is why the poll periods must stay well under 5 min.
+  api_keepalive: 5min            # ESPHome's default is 60 s; longer = fewer wakeups
   rollback_timeout: 10min        # after an OTA, no HA connection by then -> boot the previous firmware
   # --- Behaviour ---
   solar_adc_pin: GPIO0
   log_level: WARN
-  prevent_log_level: DEBUG
+  prevent_log_level: DEBUG       # compiled-in level, seen over USB during boot; then log_level applies
 
 esphome:
   name: ${name}
@@ -140,29 +147,23 @@ api:
 
 ota:
   - platform: esphome
-    # Needs the radio always on (poll period 0): turn on OTA Mode first.
+    port: 3232                    # the 1 s interval below watches this port
     on_begin:
       then:
         - globals.set:
             id: is_ota_reboot
             value: "true"
-        - globals.set:
-            id: ota_in_progress
-            value: "true"
-        - script.stop: ota_mode_timer   # OTA Mode stays on through the upload
+        - script.execute: ota_radio_on   # normally on already, since the upload connected
         - script.execute: ota_blinker
     on_error:
       then:
         - globals.set:
             id: is_ota_reboot
             value: "false"
-        - globals.set:
-            id: ota_in_progress
-            value: "false"
         - logger.log: "OTA Failed!!!!"
         - script.stop: ota_blinker
         - output.turn_off: board_led
-        - script.execute: ota_mode_timer
+        - script.execute: ota_radio_on   # stay on for the uploader's next try
     on_end:
       then:
         # The new firmware reloads the LP program: save the count to flash now.
@@ -211,9 +212,12 @@ globals:
   - id: after_ota                 # this boot follows an OTA (arms the rollback guard)
     type: bool
     initial_value: "false"
-  - id: ota_in_progress
+  - id: ota_radio                 # radio always on (poll period 0) for an OTA
     type: bool
     initial_value: "false"
+  - id: ota_seen_ms               # millis() when an OTA connection was last seen
+    type: uint32_t
+    initial_value: "0"
   - id: last_seen_ulp             # for the pulse LED
     type: uint32_t
     initial_value: "0"
@@ -262,17 +266,6 @@ number:
             ESP_LOGW("water", "Meter synced to %.2f", x);
         - component.update: water_usage
 
-select:
-  - platform: template
-    name: "Heartbeat interval"
-    id: heartbeat_interval
-    icon: mdi:timer-sand
-    entity_category: config
-    optimistic: true
-    restore_value: true           # shared with the WiFi build: it keeps the value set there
-    options: ["1 h", "2 h", "3 h", "4 h", "6 h", "8 h", "12 h", "24 h"]
-    initial_option: "${heartbeat_hours} h"
-
 switch:
   - platform: gpio
     pin:
@@ -292,28 +285,6 @@ switch:
     name: "RF Switch Power"
     internal: true
     restore_mode: ALWAYS_ON
-
-  # Radio always on (poll period 0), for OTA and quick replies (logs, settings). It draws tens of
-  # mA, so it turns itself off after ota_mode_timeout unless an upload is running.
-  - platform: template
-    name: "OTA Mode"
-    id: ota_mode
-    icon: mdi:access-point
-    entity_category: config
-    restore_mode: ALWAYS_OFF
-    optimistic: true
-    on_turn_on:
-      then:
-        - logger.set_level:
-            level: ${prevent_log_level}
-        - script.execute: apply_poll_period
-        - script.execute: ota_mode_timer
-    on_turn_off:
-      then:
-        - logger.set_level:
-            level: ${log_level}
-        - script.stop: ota_mode_timer
-        - script.execute: apply_poll_period
 
 sensor:
   - platform: template
@@ -443,8 +414,8 @@ text_sensor:
 
 interval:
   # Pulses: the LP core counts; this reports. Normal mode: the first pulse after a quiet spell at
-  # once, then at most every report_interval. Battery saver: at most every 15 min / 1 h.
-  # Heartbeat Only: with the heartbeat.
+  # once, then at most every report_interval. The battery-saver modes send usage with the
+  # telemetry below (report_gap_ms only matters there if telemetry_interval is made longer).
   - interval: 1s
     then:
       - lambda: |-
@@ -460,6 +431,19 @@ interval:
           id(last_published_ulp) = t;
           id(last_publish_ms) = millis();
 
+  # OTA: an upload can't run at one exchange per poll, so keep the radio on from the moment a
+  # client connects to the OTA port until 2 min after the last one (the uploader retries).
+  - interval: 1s
+    then:
+      - lambda: |-
+          if (water_meter::tcp_client_on_port(3232)) {
+            id(ota_radio_on).execute();
+          } else if (id(ota_radio) && millis() - id(ota_seen_ms) > 120000) {
+            ESP_LOGW("water", "No OTA client for 2 min: radio back to polling");
+            id(ota_radio) = false;
+            id(apply_poll_period).execute();
+          }
+
   # Save the total to flash once a minute while it changes (power loss is the only risk:
   # LP RAM survives restarts, crashes and watchdog resets).
   - interval: 60s
@@ -471,17 +455,13 @@ interval:
             global_preferences->sync();
           }
 
-  # Heartbeat: battery, solar, signal and any batched usage, every "Heartbeat interval".
-  - interval: 60s
+  # Telemetry: battery, solar, signal and any unreported usage. Also re-checks the power mode.
+  - interval: ${telemetry_interval}
     then:
-      - lambda: |-
-          static const uint8_t HOURS[] = {1, 2, 3, 4, 6, 8, 12, 24};
-          static uint32_t minutes = 0;
-          auto i = id(heartbeat_interval).active_index();
-          uint32_t h = (i.has_value() && *i < 8) ? HOURS[*i] : 1;
-          if (++minutes < h * 60) return;
-          minutes = 0;
-          if (api::global_api_server->is_connected()) id(publish_all).execute();
+      - if:
+          condition: api.connected
+          then:
+            - script.execute: publish_all
 
 script:
   - id: publish_all
@@ -520,25 +500,36 @@ script:
           }
       - component.update: power_mode_text
 
-  # Poll period from OTA Mode and the power mode.
+  # Poll period: 0 (radio always on) during an OTA, else from the power mode.
   - id: apply_poll_period
     mode: queued
     then:
       - openthread.set_poll_period:
           poll_period: !lambda |-
-            if (id(ota_mode).state) return 0;
+            if (id(ota_radio)) return 0;
             return id(power_mode) == water_meter::MODE_NORMAL ? ${poll_period} : ${saver_poll_period};
 
-  - id: ota_mode_timer
-    mode: restart
+  # Radio on for an OTA, except in the last power mode (VCELL < 3.40 V, close to the 3.30 V
+  # cut-off). ESPHome can't refuse an upload, but at one exchange per 120 s poll it times out
+  # before it starts. OTA stays allowed in the other saver modes: the fix for a battery drain
+  # may be the update itself.
+  - id: ota_radio_on
+    mode: queued
     then:
-      - delay: ${ota_mode_timeout}
-      - if:
-          condition:
-            lambda: return !id(ota_in_progress);
-          then:
-            - logger.log: "OTA Mode timed out."
-            - switch.turn_off: ota_mode
+      - lambda: |-
+          id(ota_seen_ms) = millis();
+          if (id(ota_radio)) return;
+          if (id(power_mode) == water_meter::MODE_HEARTBEAT) {
+            static uint32_t logged_ms = 0;        // once a minute, not on every check
+            if (logged_ms == 0 || millis() - logged_ms > 60000) {
+              logged_ms = millis();
+              ESP_LOGW("water", "OTA blocked: battery critical. Charge it first.");
+            }
+            return;
+          }
+          ESP_LOGW("water", "OTA client connected: radio always on");
+          id(ota_radio) = true;
+          id(apply_poll_period).execute();
 
   # After an OTA (from this build or the WiFi build): if HA hasn't connected over Thread within
   # rollback_timeout (wrong dataset, no parent in range, no route to HA), boot the previous

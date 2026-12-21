@@ -158,7 +158,7 @@ ota:
         - globals.set:
             id: is_ota_reboot
             value: "true"
-        - script.execute: ota_radio_on   # normally on already, since the upload connected
+        - script.execute: ota_radio_on   # last try before the transfer blocks the loop
         - script.execute: ota_blinker
     on_error:
       then:
@@ -581,7 +581,12 @@ script:
     then:
       - lambda: |-
           id(ota_seen_ms) = millis();
-          if (id(ota_radio)) return;
+          if (id(ota_radio)) {
+            // ESPHome skips the change if the Thread stack is busy, so repeat it on every check and
+            // at on_begin (no effect once applied). The transfer then blocks this loop: no more tries.
+            id(apply_poll_period).execute();
+            return;
+          }
           if (id(power_mode) == water_meter::MODE_HEARTBEAT) {
             static uint32_t logged_ms = 0;        // once a minute, not on every check
             if (logged_ms == 0 || millis() - logged_ms > 60000) {

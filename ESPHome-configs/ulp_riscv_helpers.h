@@ -91,7 +91,7 @@ inline bool user_boot() {
 //                    enters at                      leaves at
 //   Saver (15 min)   SOC < 10%                      SOC >= 13%
 //   Saver (1 h)      SOC < 5% or VCELL < 3.50 V     SOC >= 8% and VCELL >= 3.55 V
-//   Heartbeat Only   VCELL < 3.40 V (= Battery Critical)   VCELL >= 3.50 V
+//   Heartbeat Only   VCELL < 3.40 V                 VCELL >= 3.50 V
 enum PowerMode : uint8_t { MODE_NORMAL = 0, MODE_SAVER_15 = 1, MODE_SAVER_60 = 2, MODE_HEARTBEAT = 3 };
 
 inline const char *power_mode_name(uint8_t m) {

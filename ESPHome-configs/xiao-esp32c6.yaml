@@ -414,25 +414,6 @@ binary_sensor:
     name: "Connected"
     entity_category: diagnostic
 
-  - platform: template
-    name: "Battery Low"
-    id: battery_low
-    device_class: battery         # binary: on = low
-    entity_category: diagnostic
-    lambda: |-
-      // Warning well above the 3.30V hardware UVLO (see ESPHome.md)
-      if (isnan(id(batt_voltage).state)) return {};
-      return id(batt_level).state < 15 || id(batt_voltage).state < 3.55;
-
-  - platform: template
-    name: "Battery Critical"
-    id: battery_critical
-    device_class: battery
-    entity_category: diagnostic
-    lambda: |-
-      if (isnan(id(batt_voltage).state)) return {};
-      return id(batt_voltage).state < 3.40;
-
 text_sensor:
   - platform: wifi_info
     ip_address:

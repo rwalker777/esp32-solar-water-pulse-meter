@@ -136,7 +136,7 @@ The mode is worked out from the MAX17048 reading on every wake (just before slee
 | Normal | | | every pulse, live |
 | Battery Saver (15 min) | SOC < 10% | SOC ≥ 13% | batched, ≤15 min late |
 | Battery Saver (1 h) | SOC < 5% **or** VCELL < 3.50 V | SOC ≥ 8% **and** VCELL ≥ 3.55 V | batched, ≤1 h late |
-| Heartbeat Only | VCELL < 3.40 V (= Battery Critical) | VCELL ≥ 3.50 V | with the heartbeat only |
+| Heartbeat Only | VCELL < 3.40 V | VCELL ≥ 3.50 V | with the heartbeat only |
 
 - **Hysteresis:** each mode is left only above a higher threshold than the one that started it, so it doesn't flip on every wake. The bands overlap, so every SOC has one mode for each direction:
 
@@ -151,7 +151,7 @@ The mode is worked out from the MAX17048 reading on every wake (just before slee
 - **Why voltage for the lower modes:** the UVLO cuts the board at VCELL 3.30 V (~2–3% SOC), and the fuel gauge's SOC is least accurate near empty. The 1 h mode also needs VCELL ≥ 3.55 V to leave, so a mode started on voltage doesn't end on the next wake just because SOC still reads above 8%.
 - **Heartbeat Only starts ~0.1 V above the cut-off,** with ~250 mAh left. At ~1.1 mAh/day that's months of daily check-ins.
 - **While charging,** the cell voltage reads high, so the voltage exits are passed as soon as charging starts: Heartbeat Only steps up to the 1 h mode. The SOC exits still need real charge.
-- **Battery Low** (SOC < 15%, see the [low-battery rule](#low-battery-rule)) warns before the first saver mode starts.
+- **To be warned before the first saver mode starts,** set an HA alert on **Battery Level** below 15% (see the [low-battery rule](#low-battery-rule)).
 - The mode is kept in flash (`restore_value`), so after a UVLO shutdown the board comes back in the mode it left.
 
 ### Next-pulse wait
@@ -242,7 +242,7 @@ So the count is protected in two layers:
 - **Flash saves:** `on_shutdown` (before every deep sleep, OTA reboot and restart), every minute while awake (if the total changed), `ota: on_end`, and **Sync Meter Reading** write the absolute total and call `global_preferences->sync()`.
 - So `preferences: flash_write_interval` doesn't matter here. It does work on ESP-IDF: it's part of ESPHome's core ESP32 preferences (NVS), not the Arduino framework. Without the explicit sync, though, a `restore_value` change can sit unsaved for up to the interval.
 - Flash wear: one small NVS record per wake, and one a minute during long flows. Even a few thousand a day is negligible: NVS spreads writes across the partition.
-- Power loss only happens when the battery runs flat (the UVLO) or is removed. The low-battery warning fires well before that.
+- Power loss only happens when the battery runs flat (the UVLO) or is removed. **Battery Level** and **Power Mode** show it coming well before that.
 
 ### Entities
 | Entity | Notes |
@@ -253,7 +253,6 @@ So the count is protected in two layers:
 | Prevent Sleep | Holds the device awake (OTA, settings). Logging switches to `prevent_log_level` while it's on. |
 | Power Mode | Normal / Battery Saver (15 min) / Battery Saver (1 h) / Heartbeat Only. See [Power modes](#power-modes). |
 | Battery Voltage / Level / Charge Rate | MAX17048. Left in its automatic hibernate (~3µA), **not** `max17048.sleep_mode`, so it keeps tracking solar charge while the ESP32 sleeps. |
-| Battery Low / Battery Critical | See the [low-battery rule](#low-battery-rule) |
 | Solar Voltage | ADC on D0 (`solar_adc_pin`; use GPIO2 if the `J_ADC_SEL` cap is on D2). Scale factor 10.09. |
 | Solar Charger State | Derived from the panel voltage. See the [solar charger state table](#solar-charger-state-from-the-adc). |
 | Last Wake Reason (`Usage`, `Batched Usage`, `Heartbeat`, `Power On` ...), WiFi signal, CPU temperature, IP, BSSID, Connected | Diagnostics |
@@ -296,9 +295,9 @@ HA only sees what the device reports, so detection latency is the report cadence
 
 ## Low-battery rule
 The hardware UVLO cuts 3V3 at VBAT 3.30V (~2–3% SOC). The MAX17048 `ALRT` pin is not used (see SPEC.md, Fuel gauge).
-- **Battery low:** `SOC` < 15% **or** resting `VCELL` < 3.55V. That leaves ~10% of pack capacity (over 1Ah on a 4P pack, weeks of runtime) above the UVLO, so the warning always goes out.
-- **Battery critical:** `VCELL` < 3.40V.
-- Below these, the [power modes](#power-modes) cut reporting back step by step: batched every 15 min at SOC < 10%, hourly at < 5%, heartbeat only at VCELL < 3.40 V.
+- **There are no separate low-battery entities.** **Battery Level** shows the charge, and **Power Mode** shows how the device is operating.
+- **For an alert,** use an HA automation on **Battery Level** below 15%. That leaves ~10% of pack capacity (over 1Ah on a 4P pack, weeks of runtime) above the UVLO.
+- As the battery drops, the [power modes](#power-modes) cut reporting back step by step: batched every 15 min at SOC < 10%, hourly at < 5%, heartbeat only at VCELL < 3.40 V.
 - After a UVLO shutdown the board restarts on its own at ~3.47V once solar recovers (a power-on boot, so the total resumes from the last flash save).
 - Keep the ESP32 brown-out detector at its default (~2.7V) so it doesn't trip before the UVLO. Near the cut-off the 3V3 rail sags to ~3.0–3.1V; see SPEC.md, Hardware UVLO.
 

@@ -310,6 +310,7 @@ sensor:
 
   - platform: max17048
     id: fuel_gauge
+    i2c_id: bus_a
     update_interval: never        # read in publish_all; the gauge auto-hibernates (~3uA)
     battery_voltage:
       name: "Battery Voltage"

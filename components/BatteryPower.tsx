@@ -8,6 +8,7 @@ import { SSP61CC3302MR } from "./parts/SSP61CC3302MR"
 import { RT9080_33GJ5 } from "./parts/RT9080_33GJ5"
 import { PowerTrace } from "./parts/PowerTrace"
 import { A_1N4148WS } from "./parts/A_1N4148WS"
+import { KT_0603R } from "./parts/KT_0603R"
 
 /**
  * Battery pack connection, 1S protection, USB-C backup charger, UVLO and 3V3 LDO.
@@ -147,8 +148,7 @@ export const BatteryPower = () => (
     <resistor name="R_LED" schX={5} schY={3.8} schOrientation="pos_right" resistance="1k" footprint="0603"
       pcbX={7.6} pcbY={7.25} pcbRotation={0}
       connections={{ pin1: "net.VBUS", pin2: "net.USB_LED_A" }} />
-    <led name="LED_CHG" schX={3.2} schY={3.8} schOrientation="neg_left" color="red" footprint="0603"
-      supplierPartNumbers={{ jlcpcb: ["C2286"] }}
+    <KT_0603R name="LED_CHG" schX={3.2} schY={3.8} schOrientation="neg_left" color="red"
       pcbX={10.65} pcbY={7.25} pcbRotation={0}
       connections={{ anode: "net.USB_LED_A", cathode: "net.USB_CHRG_N" }} />
     <silkscreentext text="CHG" pcbX={10.65} pcbY={8.4} fontSize="0.7mm" />

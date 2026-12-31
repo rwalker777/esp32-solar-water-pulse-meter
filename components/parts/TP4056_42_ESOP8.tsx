@@ -59,7 +59,9 @@ export const TP4056_42_ESOP8 = (props: ChipProps<typeof pinLabels>) => {
 <silkscreenpath route={[{"x":-2.549906000000007,"y":-0.8001000000000005},{"x":-2.549906000000007,"y":-2.050034000000011}]} />
 <silkscreenpath route={[{"x":-2.499867999999992,"y":0.8000999999999863},{"x":-2.291342700086574,"y":0.6634482479307593},{"x":-2.1292805398622647,"y":0.47399546154056793},{"x":-2.0265793598305777,"y":0.24681938518638447},{"x":-1.9914127116567215,"y":-1.4210854715202004e-14},{"x":-2.0265793598305777,"y":-0.24681938518639868},{"x":-2.1292805398622647,"y":-0.47399546154058214},{"x":-2.291342700086574,"y":-0.6634482479307735},{"x":-2.499867999999992,"y":-0.8001000000000005}]} />
 <silkscreencircle pcbX="-3.029966mm" pcbY="-2.500122mm" radius="0.17018mm" />
-<silkscreentext text="{NAME}" pcbX="-0.3302mm" pcbY="4.5052mm" anchorAlignment="center" fontSize="1mm" />
+{/* Name past the VCC/BAT end: the EasyEDA position printed it across LED_CHG. A nonzero text rotation is
+    absolute in tscircuit and 0 means "inherit", so 360 = horizontal on the board (part is placed at 90). */}
+<silkscreentext text="{NAME}" pcbX="3.4mm" pcbY="0mm" pcbRotation={360} anchorAlignment="center" fontSize="0.8mm" />
 <courtyardoutline outline={[{"x":-2.7000077999999945,"y":3.7582987999999915},{"x":2.699982399999996,"y":3.7582987999999915},{"x":2.699982399999996,"y":-3.7582988000000057},{"x":-2.7000077999999945,"y":-3.7582988000000057},{"x":-2.7000077999999945,"y":3.7582987999999915}]} />
       </footprint>}
       cadModel={{

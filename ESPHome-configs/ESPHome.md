@@ -384,6 +384,7 @@ Estimates for the board (41 µA floor in deep sleep). Light-sleep and Thread fig
 - **After a boot the radio stays always on** until 30 s after HA connects, at most `boot_radio_max` (3 min). HA's connection takes several exchanges, and with the radio polling each one would wait up to 15 s. HA may still wait up to 60 s between its own retries. The LED blinks evenly (250 ms on, 250 ms off) until HA connects, for at most 3 min.
 - **While HA is disconnected the poll period is 15 s in every power mode.** HA allows 30–60 s for each step of a connection, so at the saver modes' 120 s it could never reconnect. The 120 s poll starts 2 min after HA connects. A long HA outage costs no more than Normal mode's polling. If HA goes down without closing the connection (power cut, hardware failure), the device notices through the API keepalive, up to ~10 min later.
 - **API keepalive (`api_keepalive`, 5 min):** a check that the HA connection still works, not a reporting or Thread setting. After 5 min without hearing from HA, the device pings it; with no answer for another 5 min it drops the connection, so HA can reconnect. The answer waits for a poll, so keep `saver_poll_period` well under 5 min.
+- **Log lines at the default `log_level: WARN`** (tag `water`): boot reason, build time, battery and antenna; Thread attached or lost, with the parent RSSI; API clients connecting and disconnecting; every change of power mode, radio (always on / poll period) and solar charger state; and a status summary with each telemetry report. While HA isn't connected there is also a "Waiting for HA" line every 15 s for the first 3 min after a boot, then every 5 min. If those lines stop, the firmware has frozen.
 - **Log streaming** can lag for the same reason. For bench work, set `poll_period: "0"` (radio always on) and `log_level: DEBUG` in your local YAML, and remove both before deploying.
 - **No deep sleep component at all:** this avoids the light sleep / deep sleep combination the docs warn about. Flash saves are `on_shutdown`, every minute while the total changes, `ota: on_end` and **Sync Meter Reading**. LP RAM still covers restarts, crashes and watchdog resets.
 - **GPIO outputs** (RF switch power and select, LED) use `hold_state: true`. On the C6, `power_down_peripherals` (on by default) can otherwise drop an output's level during light sleep. Nothing here deep sleeps, so the holds never keep the RF switch powered in deep sleep.
@@ -424,7 +425,7 @@ Estimates for the board (41 µA floor in deep sleep). Light-sleep and Thread fig
 - [ ] Install works with nothing turned on first (log: "OTA client connected: radio always on"). After a cancelled upload the radio goes back to polling within ~2 min.
 - [ ] With the cell below 3.40 V (**Power Mode** = `Heartbeat Only`), an install fails without starting and the meter keeps counting.
 - [ ] **Rollback guard, on the bench:** OTA a Thread build with a wrong `thread_tlv` onto a board running the WiFi build. After 10 min it should be back on WiFi, with the count intact.
-- [ ] Power modes change the poll period (log line "Power mode: ...", then OpenThread's poll period in the DEBUG log).
+- [ ] Power modes change the poll period (log line "Power mode: ...", then "Radio: ...").
 
 ## Other boards
 ### QT Py ESP32-S3 (ULP RISC-V)

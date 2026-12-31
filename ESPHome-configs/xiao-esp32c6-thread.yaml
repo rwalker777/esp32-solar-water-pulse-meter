@@ -45,7 +45,7 @@ substitutions:
   rollback_timeout: 10min        # after an OTA, no HA connection by then -> boot the previous firmware
   # --- Behaviour ---
   solar_adc_pin: GPIO0
-  log_level: WARN
+  log_level: WARN                # the "water" lines (boot, connecting, power mode, status) show at WARN
   prevent_log_level: DEBUG       # compiled-in level, seen over USB during boot; then log_level applies
 
 esphome:
@@ -91,9 +91,16 @@ esphome:
             id(last_published_ulp) = ulp_pulse_total;
         - logger.set_level:
             level: ${log_level}
-        - logger.log:
-            format: "BOOT REASON (Local): %s, power mode: %s"
-            args: ['id(wake_reason_str).c_str()', 'water_meter::power_mode_name(id(power_mode))']
+        # Logged at WARN, so these lines show at the default log_level.
+        - component.update: fuel_gauge
+        - lambda: |-
+            char built[Application::BUILD_TIME_STR_SIZE];
+            App.get_build_time_string(built);
+            ESP_LOGW("water", "Boot: %s. Firmware built %s", id(wake_reason_str).c_str(), built);
+            ESP_LOGW("water", "Battery %.1f%%, %.3f V. Power mode: %s", id(batt_level).state,
+                     id(batt_voltage).state, water_meter::power_mode_name(id(power_mode)));
+            ESP_LOGW("water", "Connecting to Thread: %s antenna, ${thread_tx_power}",
+                     id(antenna_select).state ? "external" : "on-board");
         - script.execute: apply_poll_period   # radio always on at first: boot_radio starts true
         - script.execute: boot_radio_window
         - script.execute: boot_blinker
@@ -144,10 +151,17 @@ api:
   keepalive: ${api_keepalive}
   reboot_timeout: 0s              # never reboot because HA is away: the count is safe either way
   on_client_connected:
-    - logger.log: "HA Connected!!"
+    - logger.log:
+        level: WARN
+        format: "API client connected: %s (%s), %u s after boot"
+        args: ['client_info.c_str()', 'client_address.c_str()', '(unsigned) (millis() / 1000)']
     - script.execute: publish_all
     - script.execute: allow_saver_poll
   on_client_disconnected:
+    - logger.log:
+        level: WARN
+        format: "API client disconnected: %s (%s)"
+        args: ['client_info.c_str()', 'client_address.c_str()']
     - script.execute: block_saver_poll
 
 ota:
@@ -165,7 +179,9 @@ ota:
         - globals.set:
             id: is_ota_reboot
             value: "false"
-        - logger.log: "OTA Failed!!!!"
+        - logger.log:
+            level: WARN
+            format: "OTA failed"
         - script.stop: ota_blinker
         - output.turn_off: board_led
         - script.execute: ota_radio_on   # stay on for the uploader's next try
@@ -175,7 +191,9 @@ ota:
         - lambda: |-
             id(saved_total) = id(pulse_base) + (int64_t) ulp_pulse_total;
             global_preferences->sync();
-        - logger.log: "OTA finished: total saved to flash, rebooting."
+        - logger.log:
+            level: WARN
+            format: "OTA finished: total saved to flash, rebooting."
 
 i2c:
   sda: GPIO22                     # D4
@@ -438,6 +456,36 @@ interval:
             id(ota_radio) = false;
             id(apply_poll_period).execute();
           }
+      # Connection log. It shares this interval so it adds no wakeup of its own. While HA isn't
+      # connected it logs every 15 s for 3 min after a boot, then every 5 min. If these lines
+      # stop, the firmware has frozen.
+      - lambda: |-
+          static bool was_attached = false;
+          static uint32_t logged_ms = 0;
+          const bool attached = id(thread).is_connected();
+          const uint32_t now = millis();
+          if (attached != was_attached) {
+            was_attached = attached;
+            if (attached) {
+              id(thread_rssi).update();
+              ESP_LOGW("water", "Thread: attached, parent RSSI %.0f dBm", id(thread_rssi).state);
+            } else {
+              ESP_LOGW("water", "Thread: lost the network");
+            }
+          }
+          if (api::global_api_server->is_connected()) {
+            logged_ms = now;
+            return;
+          }
+          if (now - logged_ms < (now < 180000 ? 15000 : 300000)) return;
+          logged_ms = now;
+          id(thread_role).update();
+          id(thread_attach_attempts).update();
+          if (attached) id(thread_ip).update();
+          ESP_LOGW("water", "Waiting for HA, %u s after boot: Thread %s, %.0f attach attempts, address %s",
+                   (unsigned) (now / 1000), attached ? id(thread_role).state.c_str() : "not attached",
+                   id(thread_attach_attempts).state,
+                   attached && !id(thread_ip).state.empty() ? id(thread_ip).state.c_str() : "none");
 
   # Save the total to flash once a minute while it changes (power loss is the only risk:
   # LP RAM survives restarts, crashes and watchdog resets).
@@ -481,6 +529,18 @@ script:
       - component.update: last_wake_log
       - component.update: solar_charger_state
       - component.update: sync_meter_reading
+      - lambda: |-
+          static std::string last_solar;
+          const std::string &solar = id(solar_charger_state).state;
+          if (!last_solar.empty() && solar != last_solar)
+            ESP_LOGW("water", "Solar charger: %s -> %s", last_solar.c_str(), solar.c_str());
+          last_solar = solar;
+          ESP_LOGW("water", "Status: battery %.1f%%, %.3f V, %+.1f%%/h. Solar %.1f V, %s",
+                   id(batt_level).state, id(batt_voltage).state, id(batt_rate).state,
+                   id(solar_voltage).state, solar.c_str());
+          ESP_LOGW("water", "Status: %s, parent RSSI %.0f dBm, total %.${decimals}f ${meter_unit}",
+                   water_meter::power_mode_name(id(power_mode)), id(thread_rssi).state,
+                   id(water_usage).state);
 
   # Power mode from the latest fuel-gauge reading (thresholds: water_meter::next_power_mode).
   - id: update_power_mode
@@ -506,9 +566,22 @@ script:
     then:
       - openthread.set_poll_period:
           poll_period: !lambda |-
-            if (id(boot_radio) || id(ota_radio)) return 0;
-            if (id(power_mode) == water_meter::MODE_NORMAL || !id(saver_poll_ok)) return ${poll_period};
-            return ${saver_poll_period};
+            uint32_t period = ${saver_poll_period};
+            if (id(boot_radio) || id(ota_radio)) {
+              period = 0;
+            } else if (id(power_mode) == water_meter::MODE_NORMAL || !id(saver_poll_ok)) {
+              period = ${poll_period};
+            }
+            static uint32_t logged = UINT32_MAX;
+            if (period != logged) {
+              logged = period;
+              if (period == 0) {
+                ESP_LOGW("water", "Radio: always on");
+              } else {
+                ESP_LOGW("water", "Radio: sleeping, polls every %u s", (unsigned) (period / 1000));
+              }
+            }
+            return period;
 
   # 2 min after HA connects, so it can load the entities at poll_period first.
   - id: allow_saver_poll
@@ -592,6 +665,9 @@ script:
           condition:
             lambda: return id(after_ota);
           then:
+            - logger.log:
+                level: WARN
+                format: "First boot after an update: back to the previous firmware if HA doesn't connect within ${rollback_timeout}"
             - wait_until:
                 condition: api.connected
                 timeout: ${rollback_timeout}

@@ -1,0 +1,131 @@
+# Pulse input test: a temporary add-on for xiao-esp32c6-thread.yaml, for a board you can't reach.
+# How to add it and read the result: ESPHome.md, "Pulse input test". Remove it when you're done.
+#
+# It takes the LP core and light sleep out of the picture: both are switched off at boot, and the
+# main CPU reads D1 as a plain GPIO every 20 ms and counts the pulses itself. They go into the same
+# count, so HA's total, the LED and the flash saves work as usual and the gallons aren't lost.
+#   Pulses counted here -> the meter and the board are fine: the fault is the LP core or light sleep.
+#   Still none          -> the fault is the meter, the cable or the board. "Pulse Test" says more.
+# The CPU stays awake, so this uses far more battery than normal (tens of mA). Don't leave it on.
+
+esphome:
+  includes:
+    - <esp_pm.h>
+    - <driver/gpio.h>
+  on_boot:
+    # Before anything else sets up D1: stop the LP core (it may still be running from before the
+    # reboot) and block light sleep for good.
+    - priority: 900
+      then:
+        - lambda: |-
+            id(pulse_ulp).timer_stop();
+            esp_pm_lock_handle_t lock;
+            if (esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, "pulse_test", &lock) != ESP_OK ||
+                esp_pm_lock_acquire(lock) != ESP_OK)
+              ESP_LOGE("water", "Pulse test: could not block light sleep");
+    # After the main config's on_boot (-100), which recovers the count and starts the LP core.
+    - priority: -200
+      then:
+        - lambda: id(pulse_ulp).timer_stop();
+        - script.execute: pulse_test_start
+
+sensor:
+  - platform: adc                 # sets up the ADC channel; the test reads it with sample()
+    id: d1_adc
+    internal: true
+    pin: GPIO1                    # D1
+    attenuation: 12db
+    update_interval: never
+
+text_sensor:
+  - platform: template
+    name: "Pulse Test"
+    id: pulse_test_result
+    icon: mdi:water-check
+    entity_category: diagnostic
+    update_interval: never
+
+globals:
+  - id: pt_ready                  # D1 is set up: start counting
+    type: bool
+    initial_value: "false"
+  - id: pt_v_idle                 # D1 at boot
+    type: float
+  - id: pt_v_pulled               # D1 at boot with the chip's pull-down on
+    type: float
+
+script:
+  # D1 as a plain GPIO input, then one look at it with the chip's ~45k pull-down on. That gives
+  # ~0.15 V normally. With D_PULSE backwards, R_METER (100k) also feeds D1: ~0.7-1.3 V.
+  - id: pulse_test_start
+    mode: single
+    then:
+      - lambda: |-
+          rtc_gpio_deinit(GPIO_NUM_1);
+          gpio_config_t cfg = {};
+          cfg.pin_bit_mask = 1ULL << GPIO_NUM_1;
+          cfg.mode = GPIO_MODE_INPUT;
+          gpio_config(&cfg);
+          id(pt_v_idle) = id(d1_adc).sample();
+          gpio_pulldown_en(GPIO_NUM_1);
+      - delay: 500ms
+      - lambda: |-
+          id(pt_v_pulled) = id(d1_adc).sample();
+          gpio_pulldown_dis(GPIO_NUM_1);
+      - delay: 500ms
+      - globals.set:
+          id: pt_ready
+          value: "true"
+
+interval:
+  - interval: 20ms
+    then:
+      - lambda: |-
+          if (!id(pt_ready)) return;
+          static uint32_t pulses = 0, samples = 0, lows = 0, dips = 0, same = 0, report_ms = 0;
+          static int level = -1, stable = -1;
+          static float v_min = 9, v_max = 0;
+
+          // Count a pulse when D1 goes low and stays low for 3 reads (40 ms).
+          const int now = gpio_get_level(GPIO_NUM_1);
+          same = now == level ? same + 1 : 1;
+          level = now;
+          if (same >= 3 && level != stable) {
+            if (stable == 1 && level == 0) {
+              pulses++;
+              ulp_pulse_total = ulp_pulse_total + 1;
+              ulp_pulse_total_chk = ~ulp_pulse_total ^ water_meter::PULSE_MAGIC;
+              ESP_LOGW("water", "Pulse test: pulse %u", (unsigned) pulses);
+            }
+            stable = level;
+          }
+
+          samples++;
+          if (level == 0) lows++;
+          const float v = id(d1_adc).sample();
+          if (v > 0.02f) {                // 0 = failed reading
+            v_min = std::min(v_min, v);
+            v_max = std::max(v_max, v);
+            if (level == 1 && v < 0.6f * v_max) dips++;
+          }
+
+          if (report_ms != 0 && millis() - report_ms < 5000) return;
+          report_ms = millis();
+          const char *hint = "";
+          if (pulses == 0) {
+            if (id(pt_v_idle) - id(pt_v_pulled) > 0.5f && id(pt_v_pulled) > 0.45f)
+              hint = " D_PULSE looks backwards.";
+            else if (lows == samples)
+              hint = " D1 is always low: contact closed, or cable shorted or wet.";
+            else if (dips >= 3)
+              hint = " Weak signal: D1 drops, but not low enough.";
+            else
+              hint = " D1 has not gone low.";
+          }
+          char buf[200];
+          snprintf(buf, sizeof(buf), "%u pulses.%s D1 is %s, %.1f to %.1f V since boot (pull-down check %.2f V).",
+                   (unsigned) pulses, hint, level ? "high" : "low", v_min, v_max, id(pt_v_pulled));
+          if (id(pulse_test_result).state != buf) {
+            ESP_LOGW("water", "Pulse test: %s", buf);
+            id(pulse_test_result).publish_state(buf);
+          }

@@ -6,6 +6,7 @@ This is the firmware for the solar water-meter carrier board. For the hardware, 
 |---|---|
 | `xiao-esp32c6.yaml` | ESPHome config for the Seeed XIAO ESP32-C6 |
 | `xiao-esp32c6-thread.yaml` | Alternative C6 config: always connected over Thread as a sleepy end device with light sleep, no deep sleep (see [XIAO ESP32-C6 over Thread](#xiao-esp32-c6-over-thread)) |
+| `pulse-test.yaml` | Temporary add-on for the Thread config: counts pulses without the LP core or light sleep, to find a fault (see [Pulse input test](#pulse-input-test)) |
 | `ulp/pulse_counter.c` | C6 LP-core program that counts pulses and decides when to wake the main CPU |
 | `qtpy-esp32s3.yaml` | ESPHome config for the Adafruit QT Py ESP32-S3 (see [QT Py ESP32-S3](#qt-py-esp32-s3-ulp-risc-v)) |
 | `ulp_s3/pulse_counter.c` | S3 ULP RISC-V program: same rules, started by each D1 transition like the C6 |
@@ -431,6 +432,31 @@ Estimates for the board (41 µA floor in deep sleep). Light-sleep and Thread fig
 - [ ] With the cell below 3.40 V (**Power Mode** = `Heartbeat Only`), an install fails without starting and the meter keeps counting.
 - [ ] **Rollback guard, on the bench:** OTA a Thread build with a wrong `thread_tlv` onto a board running the WiFi build. After 10 min it should be back on WiFi, with the count intact.
 - [ ] Power modes change the poll period (log line "Power mode: ...", then "Radio: ...").
+
+### Pulse input test
+`pulse-test.yaml` finds out why an installed board counts no pulses. It's a temporary add-on for `xiao-esp32c6-thread.yaml` that switches off the LP core and light sleep at boot. The main CPU then reads D1 every 20 ms and counts the pulses itself, into the same total. Add it to your local YAML, flash, and run some water:
+
+```yaml
+packages:
+  water_meter:
+    url: https://github.com/rwalker777/esp32-solar-water-pulse-meter
+    ref: main
+    files:
+      - ESPHome-configs/xiao-esp32c6-thread.yaml
+      - ESPHome-configs/pulse-test.yaml
+    refresh: 0s
+```
+
+| **Pulse Test** in HA | Meaning |
+|---|---|
+| Pulses counted | The meter, cable and board work. The fault is in the LP core program or light sleep |
+| `D1 has not gone low` | No signal from the meter: the meter, cable, plug or an open `D_PULSE` joint |
+| `Weak signal` | D1 drops but not below the logic threshold, as with a transistor output |
+| `D1 is always low` | Contact closed the whole time, or the cable is shorted or wet |
+| `D_PULSE looks backwards` | At boot, with the chip's pull-down on, D1 stayed well above the normal ~0.15 V: current reaches it from `R_METER` through the diode |
+
+- **Take it out again after the test:** the CPU never sleeps, so it uses tens of mA.
+- The upper voltage reads below 3.3 V because the ADC loads the 1M pull-up. Only the low voltages are accurate.
 
 ## Other boards
 ### QT Py ESP32-S3 (ULP RISC-V)

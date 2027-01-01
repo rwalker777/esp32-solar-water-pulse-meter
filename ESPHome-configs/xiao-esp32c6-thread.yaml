@@ -36,6 +36,9 @@ substitutions:
                                  # under 20 s: an OTA upload gives each connection try that long.
   saver_poll_period: "120000"    # ms: battery-saver modes, only while HA is connected (HA can't connect
                                  # through polls this slow). Keep well under 300000 (see api_keepalive).
+  boot_poll_period: "250"        # ms: from a boot until 30 s after HA connects (at most 2 min without HA).
+                                 # Don't use 0 (radio always on): a device that joins Thread that way
+                                 # has to rejoin when it starts to sleep, which drops HA.
   thread_tx_power: 20dBm         # lower towards 10dBm if Parent RSSI is better than -60 dBm
   # API keepalive: a check that the HA connection still works. It doesn't send sensor reports and
   # isn't a Thread setting. After this long without hearing from HA, the device pings it; with no
@@ -101,7 +104,7 @@ esphome:
                      id(batt_voltage).state, water_meter::power_mode_name(id(power_mode)));
             ESP_LOGW("water", "Connecting to Thread: %s antenna, ${thread_tx_power}",
                      id(antenna_select).state ? "external" : "on-board");
-        - script.execute: apply_poll_period   # radio always on at first: boot_radio starts true
+        - script.execute: apply_poll_period   # fast polls at first: boot_radio starts true
         - script.execute: boot_radio_window
         - script.execute: boot_blinker
         - script.execute: rollback_guard
@@ -141,7 +144,12 @@ network:
 openthread:
   id: thread
   device_type: MTD                # end device only: never becomes a router
-  tlv: !secret thread_tlv         # Active dataset from HA; used on first boot, then kept in NVS
+  tlv: !secret thread_tlv         # Active dataset from HA
+  # Use the compiled dataset on every boot, not the copy in flash. OpenThread rewrites that copy at
+  # each boot, and a power cut at that moment can leave it without the network key: the device then
+  # never joins again. Most likely when solar brings back an empty battery.
+  # After any change to the Thread network (key, channel), update thread_tlv and flash.
+  force_dataset: true
   poll_period: ${poll_period}ms   # > 0: Sleepy End Device (radio off between polls)
   output_power: ${thread_tx_power}
 
@@ -150,6 +158,13 @@ api:
     key: !secret api_encryption
   keepalive: ${api_keepalive}
   reboot_timeout: 0s              # never reboot because HA is away: the count is safe either way
+  # The device calls HA (port 6054) when HA hasn't connected within the delay, and retries every 5 s
+  # to 5 min. Otherwise it can wait up to 60 s for HA's next try. It remembers HA's address from the
+  # last connection. Needs HA 2026.10 or later.
+  # A refused call counts as a client for a moment, so the checks below that mean "HA is connected"
+  # use state_subscription_only.
+  outgoing_connection:
+    delay: 5s
   on_client_connected:
     - logger.log:
         level: WARN
@@ -235,7 +250,7 @@ globals:
   - id: after_ota                 # this boot follows an OTA (arms the rollback guard)
     type: bool
     initial_value: "false"
-  - id: boot_radio                # radio always on (poll period 0) while connecting after a boot
+  - id: boot_radio                # fast polls (boot_poll_period) while connecting after a boot
     type: bool
     initial_value: "true"
   - id: saver_poll_ok             # HA is connected and has loaded the entities: slow polls are safe
@@ -436,7 +451,7 @@ interval:
             id(last_seen_ulp) = t;
             id(pulse_board_led).execute();
           }
-          if (t == id(last_published_ulp) || !api::global_api_server->is_connected()) return;
+          if (t == id(last_published_ulp) || !api::global_api_server->is_connected(true)) return;
           uint32_t gap = water_meter::report_gap_ms(id(power_mode), ${report_interval});
           if (gap == 0 || millis() - id(last_publish_ms) < gap) return;
           id(water_usage).update();
@@ -473,7 +488,7 @@ interval:
               ESP_LOGW("water", "Thread: lost the network");
             }
           }
-          if (api::global_api_server->is_connected()) {
+          if (api::global_api_server->is_connected(true)) {
             logged_ms = now;
             return;
           }
@@ -502,7 +517,9 @@ interval:
   - interval: ${telemetry_interval}
     then:
       - if:
-          condition: api.connected
+          condition:
+            api.connected:
+              state_subscription_only: true
           then:
             - script.execute: publish_all
       # ESPHome skips a poll-period change if the Thread stack is busy at that moment. Repeat it, so
@@ -558,7 +575,7 @@ script:
           }
       - component.update: power_mode_text
 
-  # Poll period: 0 (radio always on) after a boot or during an OTA, else from the power mode.
+  # Poll period: 0 (radio always on) during an OTA, fast after a boot, else from the power mode.
   # Without HA it is poll_period in every mode: HA gives up on a connection step after 30-60 s, so
   # at saver_poll_period it could never reconnect.
   - id: apply_poll_period
@@ -567,8 +584,10 @@ script:
       - openthread.set_poll_period:
           poll_period: !lambda |-
             uint32_t period = ${saver_poll_period};
-            if (id(boot_radio) || id(ota_radio)) {
+            if (id(ota_radio)) {
               period = 0;
+            } else if (id(boot_radio)) {
+              period = ${boot_poll_period};
             } else if (id(power_mode) == water_meter::MODE_NORMAL || !id(saver_poll_ok)) {
               period = ${poll_period};
             }
@@ -577,6 +596,8 @@ script:
               logged = period;
               if (period == 0) {
                 ESP_LOGW("water", "Radio: always on");
+              } else if (period < 1000) {
+                ESP_LOGW("water", "Radio: fast polls, every %u ms", (unsigned) period);
               } else {
                 ESP_LOGW("water", "Radio: sleeping, polls every %u s", (unsigned) (period / 1000));
               }
@@ -589,7 +610,9 @@ script:
     then:
       - delay: 2min
       - if:
-          condition: api.connected
+          condition:
+            api.connected:
+              state_subscription_only: true
           then:
             - globals.set:
                 id: saver_poll_ok
@@ -603,7 +626,9 @@ script:
       - delay: 1s
       - if:
           condition:
-            not: api.connected
+            not:
+              api.connected:
+                state_subscription_only: true
           then:
             - script.stop: allow_saver_poll
             - globals.set:
@@ -611,16 +636,20 @@ script:
                 value: "false"
             - script.execute: apply_poll_period
 
-  # End of the always-on radio after a boot. The 30 s let HA load the entities and states, which
+  # End of the fast polls after a boot. The 30 s let HA load the entities and states, which
   # takes several more exchanges after it connects.
   - id: boot_radio_window
     mode: single
     then:
       - wait_until:
-          condition: api.connected
+          condition:
+            api.connected:
+              state_subscription_only: true
           timeout: 2min
       - if:
-          condition: api.connected
+          condition:
+            api.connected:
+              state_subscription_only: true
           then:
             - delay: 30s
       - globals.set:
@@ -669,11 +698,15 @@ script:
                 level: WARN
                 format: "First boot after an update: back to the previous firmware if HA doesn't connect within ${rollback_timeout}"
             - wait_until:
-                condition: api.connected
+                condition:
+                  api.connected:
+                    state_subscription_only: true
                 timeout: ${rollback_timeout}
             - if:
                 condition:
-                  not: api.connected
+                  not:
+                    api.connected:
+                      state_subscription_only: true
                 then:
                   - lambda: |-
                       ESP_LOGE("water", "No HA connection since the update: rolling back to the previous firmware.");
@@ -698,7 +731,9 @@ script:
       - while:
           condition:
             and:
-              - not: api.connected
+              - not:
+                  api.connected:
+                    state_subscription_only: true
               - lambda: return millis() < 180000;
           then:
             - output.turn_on: board_led
